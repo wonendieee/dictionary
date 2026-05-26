@@ -244,3 +244,221 @@ def search_terms(conn: sqlite3.Connection, query: str, limit: int = 50) -> list[
         (f'"{safe_query}"', limit)
     )
     return [dict(row) for row in cur.fetchall()]
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Migration / seeding
+# ═══════════════════════════════════════════════════════════════
+
+def run_migrations(conn: sqlite3.Connection):
+    """Create new tables if they don't exist."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS sources (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            name         TEXT NOT NULL UNIQUE,
+            display_name TEXT,
+            parent_id    INTEGER REFERENCES sources(id),
+            created_at   TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS translation_jobs (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            filename            TEXT NOT NULL,
+            file_type           TEXT NOT NULL,
+            file_size_bytes     INTEGER,
+            source_lang         TEXT NOT NULL DEFAULT 'en',
+            target_lang         TEXT NOT NULL DEFAULT 'zh',
+            glossary_sources    TEXT NOT NULL DEFAULT '[]',
+            output_formats      TEXT NOT NULL DEFAULT '["original","bilingual"]',
+            status              TEXT NOT NULL DEFAULT 'pending',
+            progress            REAL DEFAULT 0.0,
+            error_message       TEXT,
+            parsed_text         TEXT,
+            term_map_used       TEXT,
+            output_original_path TEXT,
+            output_bilingual_path TEXT,
+            total_terms_matched INTEGER DEFAULT 0,
+            llm_tokens_used     INTEGER DEFAULT 0,
+            created_at          TEXT DEFAULT (datetime('now')),
+            completed_at        TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS term_matches (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id      INTEGER REFERENCES translation_jobs(id),
+            term        TEXT,
+            translation TEXT,
+            confidence  TEXT NOT NULL,
+            match_type  TEXT NOT NULL,
+            count       INTEGER DEFAULT 1,
+            created_at  TEXT DEFAULT (datetime('now'))
+        );
+    """)
+
+    # Add subcategory column to imo_terms if missing
+    try:
+        conn.execute("ALTER TABLE imo_terms ADD COLUMN subcategory TEXT")
+    except sqlite3.OperationalError:
+        pass
+
+
+def seed_sources(conn: sqlite3.Connection):
+    """Insert default sources if sources table is empty."""
+    cur = conn.execute("SELECT COUNT(*) FROM sources")
+    if cur.fetchone()[0] > 0:
+        return
+    conn.execute(
+        "INSERT INTO sources (name, display_name) VALUES ('maritime_dict', '航海及海运专业词汇')"
+    )
+    conn.execute(
+        "INSERT INTO sources (name, display_name) VALUES ('imo_extracted', 'IMO 公约术语')"
+    )
+    conn.execute(
+        "INSERT INTO sources (name, display_name, parent_id) "
+        "VALUES ('MSC', '海上安全委员会', (SELECT id FROM sources WHERE name='imo_extracted'))"
+    )
+    # Set subcategory for existing MSC terms
+    conn.execute(
+        "UPDATE imo_terms SET subcategory='MSC' WHERE is_msc=1"
+    )
+    conn.commit()
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Source accessors
+# ═══════════════════════════════════════════════════════════════
+
+def get_sources_tree(conn: sqlite3.Connection) -> list[dict]:
+    """Get sources as nested tree with term counts."""
+    sources = conn.execute(
+        "SELECT s.*, "
+        "(SELECT COUNT(*) FROM entries WHERE source = s.name) as term_count "
+        "FROM sources s ORDER BY s.parent_id NULLS FIRST, s.name"
+    ).fetchall()
+    sources = [dict(row) for row in sources]
+    # Build tree
+    roots = [s for s in sources if s["parent_id"] is None]
+    for root in roots:
+        root["children"] = [s for s in sources if s["parent_id"] == root["id"]]
+    return roots
+
+
+def create_source(conn: sqlite3.Connection, name: str, display_name: str | None, parent_id: int | None) -> int:
+    cur = conn.execute(
+        "INSERT INTO sources (name, display_name, parent_id) VALUES (?, ?, ?)",
+        (name, display_name, parent_id)
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def delete_source(conn: sqlite3.Connection, source_id: int):
+    """Delete source. If it has children, delete them too (cascade)."""
+    children = conn.execute("SELECT id FROM sources WHERE parent_id=?", (source_id,)).fetchall()
+    for child in children:
+        delete_source(conn, child["id"])
+    conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
+    conn.commit()
+
+
+def get_source_terms(
+    conn: sqlite3.Connection, source_name: str, subcategory: str | None,
+    page: int = 1, per_page: int = 50
+) -> tuple[list[dict], int]:
+    """Get paginated terms for a source, optionally filtered by subcategory."""
+    offset = (page - 1) * per_page
+    params: list = []
+    conditions = ["e.source = ?"]
+    params.append(source_name)
+
+    if subcategory:
+        conditions.append("it.subcategory = ?")
+        params.append(subcategory)
+
+    where = " AND ".join(conditions)
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM entries e LEFT JOIN imo_terms it ON it.merged_entry_id=e.id WHERE {where}",
+        params
+    ).fetchone()[0]
+
+    rows = conn.execute(
+        f"SELECT e.*, it.subcategory FROM entries e "
+        f"LEFT JOIN imo_terms it ON it.merged_entry_id=e.id "
+        f"WHERE {where} ORDER BY e.english_term_normalized LIMIT ? OFFSET ?",
+        params + [per_page, offset]
+    ).fetchall()
+    return [dict(r) for r in rows], total
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Translation job accessors
+# ═══════════════════════════════════════════════════════════════
+
+def create_job(conn: sqlite3.Connection, filename: str, file_type: str, file_size: int,
+               source_lang: str, target_lang: str, glossary_sources: str, output_formats: str) -> int:
+    cur = conn.execute(
+        """INSERT INTO translation_jobs (filename, file_type, file_size_bytes,
+           source_lang, target_lang, glossary_sources, output_formats)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (filename, file_type, file_size, source_lang, target_lang, glossary_sources, output_formats)
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_job(conn: sqlite3.Connection, job_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM translation_jobs WHERE id=?", (job_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def update_job_status(conn: sqlite3.Connection, job_id: int, status: str,
+                      progress: float | None = None, error: str | None = None):
+    parts = ["status = ?"]
+    params: list = [status]
+    if progress is not None:
+        parts.append("progress = ?")
+        params.append(progress)
+    if error is not None:
+        parts.append("error_message = ?")
+        params.append(error)
+    if status == "completed":
+        parts.append("completed_at = datetime('now')")
+    params.append(job_id)
+    conn.execute(f"UPDATE translation_jobs SET {', '.join(parts)} WHERE id=?", params)
+    conn.commit()
+
+
+def update_job_outputs(conn: sqlite3.Connection, job_id: int,
+                       original_path: str | None, bilingual_path: str | None,
+                       parsed_text: str | None, term_map_used: str | None,
+                       terms_matched: int, tokens_used: int):
+    conn.execute(
+        """UPDATE translation_jobs SET output_original_path=?, output_bilingual_path=?,
+           parsed_text=?, term_map_used=?, total_terms_matched=?, llm_tokens_used=?
+           WHERE id=?""",
+        (original_path, bilingual_path, parsed_text, term_map_used, terms_matched, tokens_used, job_id)
+    )
+    conn.commit()
+
+
+def get_job_history(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM translation_jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_job(conn: sqlite3.Connection, job_id: int):
+    conn.execute("DELETE FROM term_matches WHERE job_id=?", (job_id,))
+    conn.execute("DELETE FROM translation_jobs WHERE id=?", (job_id,))
+    conn.commit()
+
+
+def save_term_matches(conn: sqlite3.Connection, job_id: int, matches: list[dict]):
+    for m in matches:
+        conn.execute(
+            "INSERT INTO term_matches (job_id, term, translation, confidence, match_type, count) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job_id, m["term"], m["translation"], m["confidence"], m["match_type"], m["count"])
+        )
+    conn.commit()

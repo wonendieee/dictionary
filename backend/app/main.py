@@ -16,9 +16,21 @@ from .database import (
     get_connection, get_stats, get_pending_terms, get_all_terms,
     get_term_detail, approve_term, reject_term, update_term,
     search_terms, get_letters_distribution,
+    run_migrations, seed_sources,
 )
 
 app = FastAPI(title="Dictionary Review Interface", version="0.1.0")
+
+
+@app.on_event("startup")
+def startup():
+    conn = get_connection()
+    try:
+        run_migrations(conn)
+        seed_sources(conn)
+    finally:
+        conn.close()
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 jinja_env = Environment(loader=FileSystemLoader(str(BASE_DIR / "templates")))

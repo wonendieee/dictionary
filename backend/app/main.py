@@ -1055,6 +1055,13 @@ def _parse_csv_rows(csv_path: str) -> list[dict]:
     return rows
 
 
+# ── Settings ──
+
+@app.get("/settings", response_class=HTMLResponse)
+async def settings_page(request: Request):
+    return render_template("settings.html", {"request": request, "active_page": "settings"})
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8765, reload=True)

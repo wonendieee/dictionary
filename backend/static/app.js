@@ -73,3 +73,46 @@ if (textarea) {
         sessionStorage.setItem('lastReviewId', entryId);
     }
 })();
+
+// ── Settings Page ──
+document.addEventListener('DOMContentLoaded', function() {
+    if (!document.getElementById('provider')) return;
+
+    fetch('/api/v1/llm/config')
+        .then(r => r.json())
+        .then(cfg => {
+            document.getElementById('provider').value = cfg.provider;
+            document.getElementById('base_url').value = cfg.base_url;
+            document.getElementById('model').value = cfg.model;
+            var ks = document.getElementById('key_status');
+            ks.textContent = cfg.api_key_set ? '(已设置)' : '(未设置)';
+            ks.className = 'status-badge ' + (cfg.api_key_set ? 'ok' : 'warn');
+        });
+
+    document.getElementById('save-btn').addEventListener('click', async () => {
+        var body = {
+            provider: document.getElementById('provider').value,
+            base_url: document.getElementById('base_url').value,
+            model: document.getElementById('model').value,
+            temperature: parseFloat(document.getElementById('temperature').value),
+            max_tokens: parseInt(document.getElementById('max_tokens').value),
+        };
+        var r = await fetch('/api/v1/llm/config', {
+            method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+        });
+        var result = document.getElementById('test-result');
+        result.style.display = 'block';
+        result.textContent = r.ok ? '设置已保存' : '保存失败';
+        result.className = 'test-result ' + (r.ok ? 'success' : 'error');
+    });
+
+    document.getElementById('test-btn').addEventListener('click', async () => {
+        var result = document.getElementById('test-result');
+        result.style.display = 'block';
+        result.textContent = '测试中...';
+        var r = await fetch('/api/v1/llm/test', {method: 'POST'});
+        var data = await r.json();
+        result.textContent = r.ok ? '连接成功: ' + data.message : '连接失败: ' + (data.detail || '');
+        result.className = 'test-result ' + (r.ok ? 'success' : 'error');
+    });
+});

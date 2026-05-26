@@ -193,3 +193,23 @@ h2 { font-size: 1.3em; font-weight: 600; margin: 24px 0 16px; color: var(--text-
     background: #e8f5e9; color: #2e7d32; padding: 16px 24px;
     border-radius: var(--radius); font-size: 1.1em;
 }
+
+/* ── Settings Page ── */
+.settings-card { max-width: 560px; }
+.form-group { margin-bottom: 16px; }
+.form-group label { display: block; margin-bottom: 4px; font-weight: 600; font-size: 0.9em; }
+.form-select, .form-input {
+    width: 100%; padding: 8px 12px; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--surface); color: var(--text); font-size: 14px;
+    font-family: inherit;
+}
+.form-select:focus, .form-input:focus { border-color: var(--primary); outline: none; }
+.form-row { display: flex; gap: 16px; }
+.form-row .form-group { flex: 1; }
+.form-actions { display: flex; gap: 12px; margin-top: 24px; }
+.status-badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; margin-left: 8px; }
+.status-badge.ok { background: #e8f5e9; color: #2e7d32; }
+.status-badge.warn { background: #fff3e0; color: #e65100; }
+.test-result { margin-top: 16px; padding: 12px; border-radius: 6px; font-size: 0.9em; }
+.test-result.success { background: #e8f5e9; color: #2e7d32; }
+.test-result.error { background: #fce4ec; color: #c62828; }

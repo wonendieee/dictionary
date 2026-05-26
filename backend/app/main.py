@@ -38,9 +38,11 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 from .api.llm import router as llm_router
 from .api.sources import router as sources_router
+from .api.translate import router as translate_router
 
 app.include_router(llm_router, prefix="/api/v1")
 app.include_router(sources_router, prefix="/api/v1")
+app.include_router(translate_router, prefix="/api/v1")
 
 
 def render_template(name: str, context: dict) -> HTMLResponse:
@@ -1053,6 +1055,25 @@ def _parse_csv_rows(csv_path: str) -> list[dict]:
                 "chinese_translations": zh,
             })
     return rows
+
+
+# ── Translate ──
+
+@app.get("/translate", response_class=HTMLResponse)
+async def translate_page(request: Request):
+    return render_template("translate.html", {"request": request, "active_page": "translate"})
+
+
+@app.get("/translate/history", response_class=HTMLResponse)
+async def translate_history_page(request: Request):
+    return render_template("translate_history.html", {"request": request, "active_page": "translate"})
+
+
+# ── Sources ──
+
+@app.get("/sources", response_class=HTMLResponse)
+async def sources_page(request: Request):
+    return render_template("sources.html", {"request": request, "active_page": "sources"})
 
 
 # ── Settings ──

@@ -1,0 +1,187 @@
+import os
+import json
+import asyncio
+import tempfile
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Request
+from fastapi.responses import FileResponse, StreamingResponse
+from app.database import get_connection, get_job as db_get_job, get_job_history, delete_job
+from app.services.job_manager import process_job, create_job_from_upload, UPLOAD_DIR
+from app.services.pdf_parser import is_small_file
+
+router = APIRouter(prefix="/translate", tags=["translate"])
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx"}
+MAGIC_BYTES = {
+    b"%PDF": "pdf",
+    b"PK\x03\x04": "docx",
+}
+MAX_FILE_SIZE = 100 * 1024 * 1024
+
+
+def _validate_file(filename: str, content: bytes) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(400, f"Unsupported file type: {ext}")
+    for magic, ftype in MAGIC_BYTES.items():
+        if content.startswith(magic):
+            return ftype
+    raise HTTPException(400, "File content does not match extension")
+
+
+@router.post("")
+async def create_translation(
+    file: UploadFile = File(...),
+    source_lang: str = Form("English"),
+    target_lang: str = Form("Simplified Chinese"),
+    glossary_sources: str = Form("[]"),
+    output_formats: str = Form('["original","bilingual"]'),
+):
+    content = await file.read()
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(400, "File exceeds 100MB limit")
+
+    file_type = _validate_file(file.filename or "unknown", content)
+
+    tmp_dir = Path(tempfile.gettempdir())
+    tmp_path = tmp_dir / f"{uuid.uuid4().hex}_{file.filename}"
+    tmp_path.write_bytes(content)
+
+    try:
+        glossary_list = json.loads(glossary_sources)
+        output_list = json.loads(output_formats)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "Invalid JSON in glossary_sources or output_formats")
+
+    job_id = create_job_from_upload(
+        str(tmp_path), file.filename, file_type, len(content),
+        source_lang, target_lang, glossary_list, output_list
+    )
+
+    job_file = UPLOAD_DIR / str(job_id) / file.filename
+
+    if file_type == "pdf" and not is_small_file(job_file):
+        asyncio.create_task(
+            process_job(job_id, job_file, file_type, source_lang, target_lang,
+                       glossary_list, output_list)
+        )
+        return {"job_id": job_id, "status": "processing", "progress": 0.0}
+
+    await process_job(job_id, job_file, file_type, source_lang, target_lang,
+                     glossary_list, output_list)
+
+    return _build_response(job_id)
+
+
+@router.get("/{job_id}")
+async def get_translation_status(job_id: int):
+    return _build_response(job_id)
+
+
+@router.get("/{job_id}/progress")
+async def stream_progress(job_id: int):
+    async def event_stream():
+        conn = get_connection()
+        try:
+            last_progress = -1.0
+            while True:
+                job = db_get_job(conn, job_id)
+                if not job:
+                    yield f"event: error\ndata: Job not found\n\n"
+                    return
+                current_progress = job["progress"] or 0.0
+                if abs(current_progress - last_progress) > 0.01:
+                    last_progress = current_progress
+                    yield f"event: progress\ndata: {json.dumps({'progress': current_progress, 'status': job['status']})}\n\n"
+                if job["status"] in ("completed", "failed", "cancelled"):
+                    evt = "complete" if job["status"] == "completed" else "error"
+                    yield f"event: {evt}\ndata: {json.dumps({'status': job['status'], 'error': job.get('error_message')})}\n\n"
+                    return
+                await asyncio.sleep(0.5)
+        finally:
+            conn.close()
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@router.get("/{job_id}/download/{format}")
+async def download_result(job_id: int, format: str):
+    conn = get_connection()
+    try:
+        job = db_get_job(conn, job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if job["status"] != "completed":
+            raise HTTPException(400, "Translation not complete")
+
+        field = "output_original_path" if format == "original" else "output_bilingual_path"
+        path = job.get(field)
+        if not path or not os.path.exists(path):
+            raise HTTPException(404, "Output file not found")
+
+        filename = f"{Path(job['filename']).stem}_{format}{Path(path).suffix}"
+        return FileResponse(path, filename=filename)
+    finally:
+        conn.close()
+
+
+@router.get("/history/list")
+async def list_history():
+    conn = get_connection()
+    try:
+        jobs = get_job_history(conn)
+        return {"jobs": [_job_dict(j) for j in jobs]}
+    finally:
+        conn.close()
+
+
+@router.delete("/{job_id}")
+async def remove_job(job_id: int):
+    import shutil
+    conn = get_connection()
+    try:
+        delete_job(conn, job_id)
+        job_dir = UPLOAD_DIR / str(job_id)
+        if job_dir.exists():
+            shutil.rmtree(str(job_dir))
+        return {"status": "ok"}
+    finally:
+        conn.close()
+
+
+def _build_response(job_id: int) -> dict:
+    conn = get_connection()
+    try:
+        job = db_get_job(conn, job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        return _job_dict(job)
+    finally:
+        conn.close()
+
+
+def _job_dict(job: dict) -> dict:
+    downloads = {}
+    if job["status"] == "completed":
+        if job.get("output_original_path"):
+            downloads["original"] = f"/api/v1/translate/{job['id']}/download/original"
+        if job.get("output_bilingual_path"):
+            downloads["bilingual"] = f"/api/v1/translate/{job['id']}/download/bilingual"
+    return {
+        "id": job["id"],
+        "filename": job["filename"],
+        "file_type": job["file_type"],
+        "file_size_bytes": job["file_size_bytes"],
+        "source_lang": job["source_lang"],
+        "target_lang": job["target_lang"],
+        "status": job["status"],
+        "progress": job["progress"],
+        "error_message": job["error_message"],
+        "total_terms_matched": job["total_terms_matched"] or 0,
+        "llm_tokens_used": job["llm_tokens_used"] or 0,
+        "created_at": job["created_at"],
+        "completed_at": job["completed_at"],
+        "downloads": downloads,
+    }

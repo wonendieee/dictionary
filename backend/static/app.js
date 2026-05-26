@@ -74,6 +74,136 @@ if (textarea) {
     }
 })();
 
+// ── Translation Page ──
+(function() {
+    var uploadZone = document.getElementById('upload-zone');
+    var fileInput = document.getElementById('file-input');
+    var filenameDisplay = document.getElementById('filename-display');
+    var startBtn = document.getElementById('start-btn');
+    var progressSection = document.getElementById('progress-section');
+    var resultSection = document.getElementById('result-section');
+
+    if (!uploadZone) { /* not on translate page */ } else { initTranslate(); }
+
+    function initTranslate() {
+        fetch('/api/v1/sources')
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                var tree = document.getElementById('source-tree');
+                tree.innerHTML = '';
+                data.sources.forEach(function(s) { buildSourceCheckbox(tree, s, 0); });
+            });
+
+        uploadZone.addEventListener('dragover', function(e) { e.preventDefault(); uploadZone.classList.add('drag-over'); });
+        uploadZone.addEventListener('dragleave', function() { uploadZone.classList.remove('drag-over'); });
+        uploadZone.addEventListener('drop', function(e) {
+            e.preventDefault();
+            uploadZone.classList.remove('drag-over');
+            handleFile(e.dataTransfer.files[0]);
+        });
+        fileInput.addEventListener('change', function() { handleFile(fileInput.files[0]); });
+        startBtn.addEventListener('click', startTranslation);
+    }
+
+    function buildSourceCheckbox(parent, source, depth) {
+        var div = document.createElement('div');
+        div.className = 'source-item';
+        div.style.paddingLeft = (depth * 20) + 'px';
+        var label = document.createElement('label');
+        label.className = 'checkbox-label';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = source.name;
+        cb.checked = true;
+        cb.setAttribute('data-source-name', source.name);
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(
+            (source.display_name || source.name) + ' (' + source.term_count.toLocaleString() + ')'
+        ));
+        div.appendChild(label);
+        parent.appendChild(div);
+        if (source.children) {
+            source.children.forEach(function(c) { buildSourceCheckbox(parent, c, depth + 1); });
+        }
+    }
+
+    var selectedFile = null;
+    function handleFile(file) {
+        if (!file) return;
+        var ext = file.name.split('.').pop().toLowerCase();
+        if (['pdf', 'docx'].indexOf(ext) === -1) { alert('Only PDF and DOCX supported'); return; }
+        selectedFile = file;
+        filenameDisplay.textContent = file.name + ' (' + (file.size / 1024 / 1024).toFixed(1) + ' MB)';
+        filenameDisplay.style.display = 'block';
+        startBtn.disabled = false;
+    }
+
+    async function startTranslation() {
+        if (!selectedFile) return;
+        startBtn.disabled = true;
+        progressSection.style.display = 'block';
+        progressSection.innerHTML = '<div class="progress-bar"><div class="progress-fill" style="width:0%"></div></div><p class="progress-text">Uploading...</p>';
+
+        var formData = new FormData();
+        formData.append('file', selectedFile);
+        formData.append('source_lang', document.getElementById('lang-dir').value === 'en2zh' ? 'English' : 'Simplified Chinese');
+        formData.append('target_lang', document.getElementById('lang-dir').value === 'en2zh' ? 'Simplified Chinese' : 'English');
+
+        var glossarySources = [];
+        document.querySelectorAll('#source-tree input:checked').forEach(function(cb) {
+            glossarySources.push(cb.value);
+        });
+        formData.append('glossary_sources', JSON.stringify(glossarySources));
+
+        var outputFormats = [];
+        if (document.getElementById('fmt-original').checked) outputFormats.push('original');
+        if (document.getElementById('fmt-bilingual').checked) outputFormats.push('bilingual');
+        formData.append('output_formats', JSON.stringify(outputFormats));
+
+        var r = await fetch('/api/v1/translate', { method: 'POST', body: formData });
+        var data = await r.json();
+
+        if (data.status === 'completed') { showResult(data); }
+        else if (data.status === 'processing') { subscribeProgress(data.job_id); }
+        else { progressSection.innerHTML = '<p class="error">Translation failed to start</p>'; }
+    }
+
+    function subscribeProgress(jobId) {
+        var evtSource = new EventSource('/api/v1/translate/' + jobId + '/progress');
+        evtSource.addEventListener('progress', function(e) {
+            var data = JSON.parse(e.data);
+            var pct = Math.round(data.progress * 100);
+            progressSection.innerHTML = '<div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%"></div></div><p class="progress-text">' + pct + '% &mdash; ' + statusLabel(data.status) + '</p>';
+        });
+        evtSource.addEventListener('complete', function() {
+            evtSource.close();
+            fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(showResult);
+        });
+        evtSource.addEventListener('error', function() {
+            evtSource.close();
+            progressSection.innerHTML = '<p class="error">Translation failed. Check history for details.</p>';
+        });
+    }
+
+    function showResult(data) {
+        progressSection.style.display = 'none';
+        resultSection.style.display = 'block';
+        resultSection.innerHTML =
+            '<h2>Translation Complete</h2>' +
+            '<table class="stats-table"><tr><td>Terms Matched</td><td>' + data.total_terms_matched + '</td></tr>' +
+            '<tr><td>LLM Tokens</td><td>' + (data.llm_tokens_used || 0).toLocaleString() + '</td></tr></table>' +
+            '<div class="download-links">' +
+            (data.downloads.original ? '<a href="' + data.downloads.original + '" class="btn btn-primary">Download Original Layout</a> ' : '') +
+            (data.downloads.bilingual ? '<a href="' + data.downloads.bilingual + '" class="btn">Download Bilingual</a>' : '') +
+            '</div>';
+    }
+
+    function statusLabel(s) {
+        var map = {pending:'Waiting', parsing:'Parsing', translating:'Translating', assembling:'Assembling', completed:'Done'};
+        return map[s] || s;
+    }
+})();
+
 // ── Settings Page ──
 document.addEventListener('DOMContentLoaded', function() {
     if (!document.getElementById('provider')) return;

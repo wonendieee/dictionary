@@ -27,6 +27,15 @@
         <a href="/import" class="nav-item {{ 'active' if active_page == 'import' else '' }}">
             <span class="nav-icon">📤</span> Import
         </a>
+        <a href="/translate" class="nav-item {{ 'active' if active_page == 'translate' else '' }}">
+            <span class="nav-icon">🌐</span> Translate
+        </a>
+        <a href="/sources" class="nav-item {{ 'active' if active_page == 'sources' else '' }}">
+            <span class="nav-icon">📚</span> Glossary
+        </a>
+        <a href="/settings" class="nav-item {{ 'active' if active_page == 'settings' else '' }}">
+            <span class="nav-icon">⚙️</span> Settings
+        </a>
     </nav>
     <main class="content">
         {% block content %}{% endblock %}

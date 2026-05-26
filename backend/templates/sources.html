@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+    <h1>Glossary Sources</h1>
+    <button class="btn btn-primary" onclick="openSourceModal()">+ New Source</button>
+</div>
+<div id="sources-list">Loading...</div>
+
+<div class="modal-overlay" id="source-modal">
+    <div class="modal-box">
+        <h2>New Source</h2>
+        <div class="form-group">
+            <label>Name</label>
+            <input type="text" id="src-name" class="form-input" placeholder="e.g. imo_leg">
+        </div>
+        <div class="form-group">
+            <label>Display Name</label>
+            <input type="text" id="src-display" class="form-input" placeholder="e.g. LEG Legal Committee">
+        </div>
+        <div class="form-group">
+            <label>Parent</label>
+            <select id="src-parent" class="form-select"><option value="">(none, top-level)</option></select>
+        </div>
+        <div class="form-group">
+            <label>Import CSV (optional)</label>
+            <input type="file" id="src-csv" accept=".csv">
+        </div>
+        <div class="form-actions">
+            <button class="btn" onclick="closeSourceModal()">Cancel</button>
+            <button class="btn btn-primary" onclick="createSource()">Create</button>
+        </div>
+    </div>
+</div>
+<script>
+function loadSources() {
+    fetch('/api/v1/sources').then(r => r.json()).then(data => {
+        var list = document.getElementById('sources-list');
+        var parent = document.getElementById('src-parent');
+        parent.innerHTML = '<option value="">(none, top-level)</option>';
+        list.innerHTML = data.sources.map(function(s) {
+            parent.innerHTML += '<option value="' + s.id + '">' + (s.display_name || s.name) + '</option>';
+            var html = '<div class="source-card"><h3>' + (s.display_name || s.name) + ' <span class="badge">' + s.name + '</span></h3>';
+            html += '<div class="meta">' + s.term_count.toLocaleString() + ' terms</div>';
+            html += '<div class="source-actions">';
+            html += '<a href="/api/v1/sources/' + s.id + '/export" class="btn btn-sm">Export CSV</a>';
+            html += '<button class="btn btn-sm btn-danger" onclick="deleteSource(' + s.id + ')">Delete</button>';
+            html += '</div>';
+            if (s.children && s.children.length) {
+                html += '<div style="margin-top:12px;margin-left:20px">';
+                s.children.forEach(function(c) {
+                    html += '<div class="source-card"><h4>' + (c.display_name || c.name) + ' <span class="badge">' + c.name + '</span></h4>';
+                    html += '<div class="meta">' + c.term_count.toLocaleString() + ' terms</div>';
+                    html += '<div class="source-actions">';
+                    html += '<a href="/api/v1/sources/' + c.id + '/export" class="btn btn-sm">Export CSV</a>';
+                    html += '<button class="btn btn-sm btn-danger" onclick="deleteSource(' + c.id + ')">Delete</button>';
+                    html += '</div></div>';
+                });
+                html += '</div>';
+            }
+            html += '</div>';
+            return html;
+        }).join('');
+    });
+}
+
+function openSourceModal() { document.getElementById('source-modal').classList.add('open'); }
+function closeSourceModal() { document.getElementById('source-modal').classList.remove('open'); }
+
+async function createSource() {
+    var name = document.getElementById('src-name').value.trim();
+    if (!name) { alert('Name required'); return; }
+    var body = {
+        name: name,
+        display_name: document.getElementById('src-display').value.trim() || null,
+        parent_id: document.getElementById('src-parent').value ? parseInt(document.getElementById('src-parent').value) : null,
+    };
+    var r = await fetch('/api/v1/sources', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if (!r.ok) { alert('Failed: ' + (await r.json()).detail); return; }
+    var data = await r.json();
+    // Import CSV if provided
+    var csvFile = document.getElementById('src-csv').files[0];
+    if (csvFile) {
+        var formData = new FormData();
+        formData.append('file', csvFile);
+        await fetch('/api/v1/sources/' + data.id + '/import', {method:'POST',body:formData});
+    }
+    closeSourceModal();
+    loadSources();
+}
+
+async function deleteSource(id) {
+    if (!confirm('Delete this source?')) return;
+    await fetch('/api/v1/sources/' + id, {method:'DELETE'});
+    loadSources();
+}
+
+loadSources();
+</script>
+{% endblock %}

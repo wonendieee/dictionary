@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header"><h1>Document Translation</h1></div>
+<div class="translate-container">
+    <div class="upload-zone" id="upload-zone">
+        <input type="file" id="file-input" accept=".pdf,.docx" hidden>
+        <div class="upload-prompt">
+            <span class="upload-icon">&#128196;</span>
+            <p>Drag file here or <span class="link" onclick="document.getElementById('file-input').click()">click to upload</span></p>
+            <p class="upload-hint">PDF, DOCX &mdash; max 100MB</p>
+        </div>
+        <div class="upload-filename" id="filename-display" style="display:none"></div>
+    </div>
+
+    <div class="translate-options">
+        <div class="option-group">
+            <label>Language Direction</label>
+            <select id="lang-dir" class="form-select">
+                <option value="en2zh">English &rarr; Chinese</option>
+                <option value="zh2en">Chinese &rarr; English</option>
+            </select>
+        </div>
+
+        <div class="option-group">
+            <label>Glossary Sources</label>
+            <div id="source-tree" class="source-tree">Loading...</div>
+        </div>
+
+        <div class="option-group">
+            <label>Output Formats</label>
+            <label class="checkbox-label"><input type="checkbox" id="fmt-original" checked> Original Layout Translation</label>
+            <label class="checkbox-label"><input type="checkbox" id="fmt-bilingual" checked> Bilingual Side-by-Side</label>
+        </div>
+
+        <button id="start-btn" class="btn btn-primary btn-large" disabled>Start Translation</button>
+    </div>
+
+    <div id="progress-section" class="progress-section" style="display:none"></div>
+    <div id="result-section" class="result-section" style="display:none"></div>
+</div>
+{% endblock %}

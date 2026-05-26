@@ -1,9 +1,11 @@
 # Data files (large)
 data/*.db
+data/*.db-*
 data/*.csv
 data/*.txt
 data/*.jsonl
 data/uploads/
+backend/data/
 
 # Python
 __pycache__/

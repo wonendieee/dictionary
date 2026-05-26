@@ -91,9 +91,43 @@ if (textarea) {
             .then(function(data) {
                 var tree = document.getElementById('source-tree');
                 tree.innerHTML = '';
-                data.sources.forEach(function(s) { buildSourceCheckbox(tree, s, 0); });
+                data.sources.forEach(function(s) { buildSourceCheckbox(tree, s, 0, ''); });
             });
 
+        // Cascading checkbox logic for source tree
+        document.getElementById('source-tree').addEventListener('change', function(e) {
+            var cb = e.target;
+            if (cb.type !== 'checkbox') return;
+
+            var fullName = cb.value;
+            var isParent = cb.hasAttribute('data-has-children');
+            var parentName = cb.getAttribute('data-parent');
+
+            if (isParent) {
+                var children = document.querySelectorAll('#source-tree input[data-parent="' + fullName + '"]');
+                children.forEach(function(child) { child.checked = cb.checked; });
+            }
+
+            if (parentName) {
+                var siblings = document.querySelectorAll('#source-tree input[data-parent="' + parentName + '"]');
+                var allChecked = true;
+                siblings.forEach(function(sib) { if (!sib.checked) allChecked = false; });
+                var parentCb = document.querySelector('#source-tree input[value="' + parentName + '"]');
+                if (parentCb) parentCb.checked = allChecked;
+            }
+        });
+
+        fetch('/api/v1/llm/config')
+            .then(function(r) { return r.json(); })
+            .then(function(cfg) {
+                document.getElementById('current-model').textContent =
+                    cfg.provider + ' / ' + cfg.model;
+            })
+            .catch(function() {
+                document.getElementById('current-model').textContent = '(未配置)';
+            });
+
+        uploadZone.addEventListener('click', function() { fileInput.click(); });
         uploadZone.addEventListener('dragover', function(e) { e.preventDefault(); uploadZone.classList.add('drag-over'); });
         uploadZone.addEventListener('dragleave', function() { uploadZone.classList.remove('drag-over'); });
         uploadZone.addEventListener('drop', function(e) {
@@ -105,7 +139,7 @@ if (textarea) {
         startBtn.addEventListener('click', startTranslation);
     }
 
-    function buildSourceCheckbox(parent, source, depth) {
+    function buildSourceCheckbox(parent, source, depth, parentPrefix) {
         var div = document.createElement('div');
         div.className = 'source-item';
         div.style.paddingLeft = (depth * 20) + 'px';
@@ -113,9 +147,16 @@ if (textarea) {
         label.className = 'checkbox-label';
         var cb = document.createElement('input');
         cb.type = 'checkbox';
-        cb.value = source.name;
+        var fullName = parentPrefix ? parentPrefix + '/' + source.name : source.name;
+        cb.value = fullName;
         cb.checked = true;
         cb.setAttribute('data-source-name', source.name);
+        if (parentPrefix) {
+            cb.setAttribute('data-parent', parentPrefix);
+        }
+        if (source.children && source.children.length > 0) {
+            cb.setAttribute('data-has-children', '1');
+        }
         label.appendChild(cb);
         label.appendChild(document.createTextNode(
             (source.display_name || source.name) + ' (' + source.term_count.toLocaleString() + ')'
@@ -123,11 +164,14 @@ if (textarea) {
         div.appendChild(label);
         parent.appendChild(div);
         if (source.children) {
-            source.children.forEach(function(c) { buildSourceCheckbox(parent, c, depth + 1); });
+            source.children.forEach(function(c) { buildSourceCheckbox(parent, c, depth + 1, fullName); });
         }
     }
 
     var selectedFile = null;
+    var currentJobId = null;
+    var previewInterval = null;
+
     function handleFile(file) {
         if (!file) return;
         var ext = file.name.split('.').pop().toLowerCase();
@@ -136,6 +180,29 @@ if (textarea) {
         filenameDisplay.textContent = file.name + ' (' + (file.size / 1024 / 1024).toFixed(1) + ' MB)';
         filenameDisplay.style.display = 'block';
         startBtn.disabled = false;
+    }
+
+    function showPreview(text) {
+        var previewBody = document.getElementById('preview-body');
+        if (text) {
+            previewBody.innerHTML = '<pre class="preview-text">' + escapeHtml(text) + '</pre>';
+        }
+    }
+
+    function escapeHtml(str) {
+        var div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+    }
+
+    function updatePreviewFromJob(jobId) {
+        fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(function(data) {
+            if (data.text_preview) {
+                showPreview(data.text_preview);
+                // Stop polling once we have preview text
+                if (previewInterval) { clearInterval(previewInterval); previewInterval = null; }
+            }
+        });
     }
 
     async function startTranslation() {
@@ -163,24 +230,45 @@ if (textarea) {
         var r = await fetch('/api/v1/translate', { method: 'POST', body: formData });
         var data = await r.json();
 
-        if (data.status === 'completed') { showResult(data); }
-        else if (data.status === 'processing') { subscribeProgress(data.job_id); }
-        else { progressSection.innerHTML = '<p class="error">Translation failed to start</p>'; }
+        if (data.text_preview) {
+            showPreview(data.text_preview);
+        }
+
+        if (data.status === 'completed') {
+            showResult(data);
+        } else if (data.status === 'processing') {
+            currentJobId = data.job_id;
+            // Poll for preview text every 1.5s until available
+            if (!data.text_preview) {
+                previewInterval = setInterval(function() { updatePreviewFromJob(data.job_id); }, 1500);
+            }
+            subscribeProgress(data.job_id);
+        } else {
+            progressSection.innerHTML = '<p class="error">Translation failed to start</p>';
+        }
     }
 
     function subscribeProgress(jobId) {
         var evtSource = new EventSource('/api/v1/translate/' + jobId + '/progress');
         evtSource.addEventListener('progress', function(e) {
-            var data = JSON.parse(e.data);
-            var pct = Math.round(data.progress * 100);
-            progressSection.innerHTML = '<div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%"></div></div><p class="progress-text">' + pct + '% &mdash; ' + statusLabel(data.status) + '</p>';
+            var d = JSON.parse(e.data);
+            var pct = Math.round(d.progress * 100);
+            progressSection.innerHTML = '<div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%"></div></div><p class="progress-text">' + pct + '% &mdash; ' + statusLabel(d.status) + '</p>';
+            if (pct >= 15 && previewInterval) {
+                updatePreviewFromJob(jobId);
+            }
         });
         evtSource.addEventListener('complete', function() {
             evtSource.close();
-            fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(showResult);
+            if (previewInterval) { clearInterval(previewInterval); previewInterval = null; }
+            fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(function(data) {
+                if (data.text_preview) showPreview(data.text_preview);
+                showResult(data);
+            });
         });
         evtSource.addEventListener('error', function() {
             evtSource.close();
+            if (previewInterval) { clearInterval(previewInterval); previewInterval = null; }
             progressSection.innerHTML = '<p class="error">Translation failed. Check history for details.</p>';
         });
     }
@@ -208,6 +296,24 @@ if (textarea) {
 document.addEventListener('DOMContentLoaded', function() {
     if (!document.getElementById('provider')) return;
 
+    var modelLists = {
+        deepseek: ['deepseek-chat', 'deepseek-v4-flash', 'deepseek-reasoner'],
+        openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'o4-mini', 'o3'],
+        anthropic: ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+        ollama: ['qwen2.5:7b', 'llama3.2', 'mistral', 'gemma3'],
+    };
+
+    function populateModels(provider) {
+        var datalist = document.getElementById('model-list');
+        datalist.innerHTML = '';
+        var models = modelLists[provider] || [];
+        models.forEach(function(m) {
+            var opt = document.createElement('option');
+            opt.value = m;
+            datalist.appendChild(opt);
+        });
+    }
+
     fetch('/api/v1/llm/config')
         .then(r => r.json())
         .then(cfg => {
@@ -217,7 +323,12 @@ document.addEventListener('DOMContentLoaded', function() {
             var ks = document.getElementById('key_status');
             ks.textContent = cfg.api_key_set ? '(已设置)' : '(未设置)';
             ks.className = 'status-badge ' + (cfg.api_key_set ? 'ok' : 'warn');
+            populateModels(cfg.provider);
         });
+
+    document.getElementById('provider').addEventListener('change', function() {
+        populateModels(this.value);
+    });
 
     document.getElementById('save-btn').addEventListener('click', async () => {
         var body = {

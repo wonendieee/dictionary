@@ -19,7 +19,7 @@ from app.services.pdf_rebuilder import build_translated_pdf, build_bilingual_pdf
 
 logger = logging.getLogger(__name__)
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "uploads"
+UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -60,7 +60,7 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
             async def translate_chunk(chunk):
                 result = await translate_blocks(
                     client, config,
-                    [{"id": b.id, "text": chunk.combined_text}],
+                    [{"id": b.id, "text": b.text} for b in chunk.blocks],
                     low_conf, source_lang, target_lang,
                     semaphore,
                 )
@@ -78,7 +78,7 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
 
         for chunk_results in all_results:
             for item in chunk_results:
-                translated[item["id"]] = item.get("translated", "")
+                translated[item["id"]] = item.get("text", "")
 
         total_tokens = sum(len(b.text) for b in blocks) * 2
 

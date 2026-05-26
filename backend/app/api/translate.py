@@ -169,6 +169,25 @@ def _job_dict(job: dict) -> dict:
             downloads["original"] = f"/api/v1/translate/{job['id']}/download/original"
         if job.get("output_bilingual_path"):
             downloads["bilingual"] = f"/api/v1/translate/{job['id']}/download/bilingual"
+
+    text_preview = ""
+    parsed = job.get("parsed_text")
+    if parsed:
+        try:
+            blocks = json.loads(parsed)
+            lines = []
+            chars = 0
+            for b in blocks:
+                t = b.get("text", "")
+                if chars + len(t) > 3000:
+                    lines.append(t[:3000 - chars] + "...")
+                    break
+                lines.append(t)
+                chars += len(t) + 1
+            text_preview = "\n\n".join(lines)
+        except (json.JSONDecodeError, TypeError):
+            pass
+
     return {
         "id": job["id"],
         "filename": job["filename"],
@@ -181,6 +200,7 @@ def _job_dict(job: dict) -> dict:
         "error_message": job["error_message"],
         "total_terms_matched": job["total_terms_matched"] or 0,
         "llm_tokens_used": job["llm_tokens_used"] or 0,
+        "text_preview": text_preview,
         "created_at": job["created_at"],
         "completed_at": job["completed_at"],
         "downloads": downloads,

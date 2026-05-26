@@ -3,7 +3,7 @@ import sqlite3
 from pathlib import Path
 from dataclasses import dataclass
 
-DB_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "merged_dictionary.db"
+DB_PATH = Path(__file__).resolve().parent.parent.parent.parent / "data" / "merged_dictionary.db"
 
 
 @dataclass

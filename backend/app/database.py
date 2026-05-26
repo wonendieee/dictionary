@@ -332,7 +332,14 @@ def get_sources_tree(conn: sqlite3.Connection) -> list[dict]:
     """Get sources as nested tree with term counts."""
     sources = conn.execute(
         "SELECT s.*, "
-        "(SELECT COUNT(*) FROM entries WHERE source = s.name) as term_count "
+        "CASE WHEN s.parent_id IS NULL THEN "
+        "  (SELECT COUNT(*) FROM entries WHERE source = s.name) "
+        "ELSE "
+        "  (SELECT COUNT(*) FROM entries e "
+        "   JOIN imo_terms it ON it.merged_entry_id = e.id "
+        "   WHERE e.source = (SELECT name FROM sources WHERE id = s.parent_id) "
+        "   AND it.subcategory = s.name AND it.is_msc = 1) "
+        "END as term_count "
         "FROM sources s ORDER BY s.parent_id NULLS FIRST, s.name"
     ).fetchall()
     sources = [dict(row) for row in sources]

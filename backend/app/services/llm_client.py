@@ -146,7 +146,7 @@ async def test_llm_connection(client: httpx.AsyncClient, config: LLMConfig) -> t
     try:
         blocks = [{"id": 0, "text": "test"}]
         result = await translate_blocks(client, config, blocks, [], "English", "Chinese")
-        if result and result[0].get("translated"):
+        if result and result[0].get("text"):
             return True, f"Connection OK (model: {config.model})"
         return False, "Empty response from LLM"
     except Exception as e:

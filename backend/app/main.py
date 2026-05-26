@@ -4,6 +4,7 @@ Simple FastAPI + Jinja2 templates (upgradeable to React later).
 """
 import csv
 import math
+import asyncio
 from pathlib import Path
 from urllib.parse import quote
 
@@ -23,13 +24,25 @@ app = FastAPI(title="Dictionary Review Interface", version="0.1.0")
 
 
 @app.on_event("startup")
-def startup():
+async def startup():
     conn = get_connection()
     try:
         run_migrations(conn)
         seed_sources(conn)
     finally:
         conn.close()
+    asyncio.create_task(_cleanup_loop())
+
+
+async def _cleanup_loop():
+    """Periodically clean up old translation jobs and files."""
+    from app.services.job_manager import cleanup_old_jobs
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            cleanup_old_jobs()
+        except Exception:
+            pass
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent

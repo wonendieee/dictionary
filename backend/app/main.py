@@ -36,6 +36,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 jinja_env = Environment(loader=FileSystemLoader(str(BASE_DIR / "templates")))
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+from .api.llm import router as llm_router
+from .api.sources import router as sources_router
+
+app.include_router(llm_router, prefix="/api/v1")
+app.include_router(sources_router, prefix="/api/v1")
+
 
 def render_template(name: str, context: dict) -> HTMLResponse:
     """Render a Jinja2 template and return HTMLResponse."""

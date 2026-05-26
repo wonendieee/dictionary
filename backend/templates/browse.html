@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Browse Dictionary</h1>
+
+<div class="toolbar">
+    <div class="filter-tabs">
+        <a href="/browse" class="tab {{ 'active' if not letter_filter else '' }}">All</a>
+        {% for l in letters %}
+        <a href="/browse?letter={{ l.first_letter | urlencode }}"
+           class="tab {{ 'active' if letter_filter == l.first_letter else '' }}">
+            {{ l.first_letter }} <small>({{ l.count }})</small>
+        </a>
+        {% endfor %}
+    </div>
+    <div class="stats-line">{{ total }} entries</div>
+</div>
+
+<div class="source-filter" style="margin-bottom:12px">
+    <span style="font-size:0.85em;color:var(--text-secondary)">Source: </span>
+    <a href="/browse?letter={{ letter_filter | urlencode }}&sort={{ sort }}&order={{ order }}" class="tab {{ 'active' if not source_filter else '' }}">All <small>({{ total }})</small></a>
+    <a href="/browse?letter={{ letter_filter | urlencode }}&source=maritime_dict&sort={{ sort }}&order={{ order }}" class="tab {{ 'active' if source_filter == 'maritime_dict' else '' }}">Maritime <small>({{ source_counts.maritime_dict }})</small></a>
+    <a href="/browse?letter={{ letter_filter | urlencode }}&source=imo_extracted&sort={{ sort }}&order={{ order }}" class="tab {{ 'active' if source_filter == 'imo_extracted' else '' }}">IMO <small>({{ source_counts.imo_extracted }})</small></a>
+    <a href="/browse?letter={{ letter_filter | urlencode }}&source=msc&sort={{ sort }}&order={{ order }}" class="tab {{ 'active' if source_filter == 'msc' else '' }}">MSC <small>({{ source_counts.msc }})</small></a>
+</div>
+
+<div class="source-filter" style="margin-bottom:12px">
+    <span style="font-size:0.85em;color:var(--text-secondary)">Status: </span>
+    <a href="/browse?letter={{ letter_filter | urlencode }}&source={{ source_filter }}&sort={{ sort }}&order={{ order }}" class="tab {{ 'active' if not status_filter else '' }}">All</a>
+    <a href="/browse?letter={{ letter_filter | urlencode }}&source={{ source_filter }}&status=approved&sort={{ sort }}&order={{ order }}" class="tab {{ 'active' if status_filter == 'approved' else '' }}">Approved</a>
+    <a href="/browse?letter={{ letter_filter | urlencode }}&source={{ source_filter }}&status=llm_pending_review&sort={{ sort }}&order={{ order }}" class="tab {{ 'active' if status_filter == 'llm_pending_review' else '' }}">Pending</a>
+</div>
+
+<table class="data-table">
+    <thead>
+        <tr>
+            <th style="width:5%">#</th>
+            <th style="width:26%"><a href="?sort=term&order={{ 'desc' if sort=='term' and order=='asc' else 'asc' }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}" class="sort-link">English {{ '▲' if sort=='term' and order=='asc' else '▼' if sort=='term' else '' }}</a></th>
+            <th style="width:25%">Chinese Translation</th>
+            <th style="width:8%"><a href="?sort=freq&order={{ 'asc' if sort=='freq' and order=='desc' else 'desc' }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}" class="sort-link">Freq {{ '▼' if sort=='freq' and order=='desc' else '▲' if sort=='freq' else '' }}</a></th>
+            <th style="width:8%"><a href="?sort=docs&order={{ 'asc' if sort=='docs' and order=='desc' else 'desc' }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}" class="sort-link">Docs {{ '▼' if sort=='docs' and order=='desc' else '▲' if sort=='docs' else '' }}</a></th>
+            <th style="width:8%">Source</th>
+            <th style="width:7%">Status</th>
+            <th style="width:5%">Edit</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for term in terms %}
+        <tr>
+            <td style="color:var(--text-secondary);font-size:0.82em">{{ term.id }}</td>
+            <td class="term-en">{{ term.english_term }}</td>
+            <td class="term-zh">{{ term.chinese_translations }}</td>
+            <td style="font-weight:500;text-align:center">{{ term.total_freq or '-' }}</td>
+            <td style="text-align:center;color:var(--text-secondary)">{{ term.doc_count or '-' }}</td>
+            <td><span class="badge badge-{{ term.source }}">{{ term.source }}</span></td>
+            <td>
+                {% if term.review_status == 'approved' %}
+                <span class="badge badge-approved">✓</span>
+                {% elif term.review_status == 'llm_pending_review' %}
+                <span class="badge badge-llm_pending_review">⏳</span>
+                {% elif term.review_status == 'needs_review' %}
+                <span class="badge badge-needs_review">⚠</span>
+                {% else %}
+                <span class="badge badge-rejected">✗</span>
+                {% endif %}
+            </td>
+            <td><a href="/edit/{{ term.id }}?letter={{ letter_filter | urlencode }}&source={{ source_filter }}&status={{ status_filter }}&sort={{ sort }}&order={{ order }}&page={{ page }}" class="btn btn-sm">✏️</a></td>
+        </tr>
+        {% endfor %}
+        {% if not terms %}
+        <tr><td colspan="8" class="empty">No entries found with these filters</td></tr>
+        {% endif %}
+    </tbody>
+</table>
+
+{% if total_pages > 1 %}
+<div class="pagination">
+    {% if page > 1 %}
+    <a href="/browse?page=1&letter={{ letter_filter | urlencode }}&source={{ source_filter }}&status={{ status_filter }}&sort={{ sort }}&order={{ order }}" class="btn btn-sm">⏮ First</a>
+    <a href="/browse?page={{ page - 1 }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}&status={{ status_filter }}&sort={{ sort }}&order={{ order }}" class="btn btn-sm">← Prev</a>
+    {% endif %}
+    <span>Page</span>
+    <form method="get" action="/browse" style="display:inline">
+        <input type="hidden" name="letter" value="{{ letter_filter }}">
+        <input type="hidden" name="source" value="{{ source_filter }}">
+        <input type="hidden" name="status" value="{{ status_filter }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="order" value="{{ order }}">
+        <input type="number" name="page" value="{{ page }}" min="1" max="{{ total_pages }}"
+               class="page-input" onchange="this.form.submit()">
+    </form>
+    <span>/ {{ total_pages }}</span>
+    {% if page < total_pages %}
+    <a href="/browse?page={{ page + 1 }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}&status={{ status_filter }}&sort={{ sort }}&order={{ order }}" class="btn btn-sm">Next →</a>
+    <a href="/browse?page={{ total_pages }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}&status={{ status_filter }}&sort={{ sort }}&order={{ order }}" class="btn btn-sm">Last ⏭</a>
+    {% endif %}
+</div>
+{% endif %}
+{% endblock %}

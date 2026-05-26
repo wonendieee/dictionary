@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Search Dictionary</h1>
+
+<form class="search-form" action="/search" method="get">
+    <input type="text" name="q" value="{{ query }}" placeholder="Search English or Chinese terms..."
+           class="search-input" autofocus>
+    <button type="submit" class="btn btn-primary">Search</button>
+</form>
+
+{% if results %}
+<div class="results-count">{{ results|length }} results for "{{ query }}"</div>
+<table class="data-table">
+    <thead>
+        <tr>
+            <th style="width:40%">English Term</th>
+            <th style="width:40%">Chinese Translation</th>
+            <th style="width:10%">Source</th>
+            <th style="width:10%">Actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for term in results %}
+        <tr>
+            <td class="term-en">{{ term.english_term }}</td>
+            <td class="term-zh">{{ term.chinese_translations }}</td>
+            <td><span class="badge badge-{{ term.source }}">{{ term.source }}</span></td>
+            <td><a href="/edit/{{ term.id }}" class="btn btn-sm btn-primary">✏️ Edit</a></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% elif query %}
+<div class="empty-state">No results found for "{{ query }}"</div>
+{% else %}
+<div class="empty-state">Enter a search term above to find dictionary entries</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="detail-header">
+    <a href="/review?{{ list_params }}" class="btn btn-sm">← Back to list</a>
+    <div class="detail-nav">
+        {% if prev_id %}
+        <a href="/review/{{ prev_id }}?{{ detail_params }}" class="btn btn-sm">← Prev</a>
+        {% endif %}
+        <span>#{{ term.id }}</span>
+        {% if next_id %}
+        <a href="/review/{{ next_id }}?{{ detail_params }}" class="btn btn-sm">Next →</a>
+        {% endif %}
+    </div>
+</div>
+
+<div class="review-card">
+    <div class="review-main">
+        <h2 class="term-display">{{ term.english_term }}</h2>
+        <div class="meta-row">
+            <span class="badge badge-{{ term.source }}">{{ term.source }}</span>
+            <span class="badge badge-{{ term.review_status }}">{{ term.review_status }}</span>
+            {% if term.first_letter %}<span>Letter: {{ term.first_letter }}</span>{% endif %}
+            {% if term.total_freq %}<span>Freq: {{ term.total_freq }}</span>{% endif %}
+            {% if term.doc_count %}<span>In {{ term.doc_count }} docs</span>{% endif %}
+        </div>
+    </div>
+
+    <form method="post" action="/review/{{ term.id }}/approve" class="review-form">
+        <input type="hidden" name="redirect_to" value="detail">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="order" value="{{ order }}">
+        <input type="hidden" name="status" value="{{ status_filter }}">
+        <input type="hidden" name="source" value="{{ source_filter }}">
+        <input type="hidden" name="letter" value="{{ letter_filter }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        <label for="english_term">English Term:</label>
+        <input type="text" id="english_term" name="english_term" value="{{ term.english_term }}"
+               class="form-input" style="margin-bottom:12px">
+
+        <label for="translation">Chinese Translation:</label>
+        <textarea id="translation" name="translation" rows="3"
+                  placeholder="Enter or edit the Chinese translation...">{{ term.chinese_translations }}</textarea>
+
+        <div class="review-actions">
+            <button type="submit" class="btn btn-success btn-lg">✓ Approve</button>
+            <a href="/review/{{ term.id }}" class="btn btn-warning btn-lg"
+               onclick="document.getElementById('translation').value='{{ term.imo_llm_translation or '' }}'; return false;">
+                ↺ Reset to LLM
+            </a>
+        </div>
+    </form>
+
+    <form method="post" action="/review/{{ term.id }}/reject" style="display:inline">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="order" value="{{ order }}">
+        <input type="hidden" name="status" value="{{ status_filter }}">
+        <input type="hidden" name="source" value="{{ source_filter }}">
+        <input type="hidden" name="letter" value="{{ letter_filter }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        <button type="submit" class="btn btn-danger btn-sm"
+                onclick="return confirm('Reject this term?')">✗ Reject</button>
+    </form>
+</div>
+
+{% if term.sample_contexts %}
+<div class="detail-section">
+    <h3>📄 Sample Contexts (from IMO documents)</h3>
+    {% for ctx in term.sample_contexts.split('|') %}
+    <div class="context-block">{{ ctx.strip() }}</div>
+    {% endfor %}
+</div>
+{% endif %}
+
+{% if term.imo_llm_translation %}
+<div class="detail-section">
+    <h3>🤖 LLM Translation</h3>
+    <div class="llm-info">
+        <strong>Model:</strong> {{ term.model_used or 'N/A' }}<br>
+        <strong>Original LLM output:</strong>
+        <div class="context-block">{{ term.imo_llm_translation }}</div>
+    </div>
+</div>
+{% endif %}
+
+<style>
+.review-card { background: var(--surface); border-radius: 8px; padding: 24px; margin: 16px 0; }
+.term-display { font-size: 1.8em; color: var(--primary); margin: 0 0 12px; }
+.review-form { margin: 20px 0; }
+.review-form textarea { width: 100%; padding: 12px; border: 2px solid var(--border); border-radius: 6px;
+    font-size: 1.1em; font-family: inherit; resize: vertical; }
+.review-form textarea:focus { border-color: var(--primary); outline: none; }
+.review-actions { margin: 16px 0; display: flex; gap: 12px; }
+.detail-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.detail-nav { display: flex; gap: 8px; align-items: center; }
+.meta-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.detail-section { background: var(--surface); border-radius: 8px; padding: 24px; margin: 16px 0; }
+.detail-section h3 { margin-top: 0; }
+.context-block { background: var(--bg); padding: 12px; border-radius: 6px; margin: 8px 0;
+    font-family: 'Segoe UI', sans-serif; line-height: 1.6; border-left: 4px solid var(--primary); }
+.llm-info { font-size: 0.9em; color: var(--text-secondary); }
+</style>
+{% endblock %}

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Dashboard</h1>
+
+<div class="stat-cards">
+    <a href="/browse" class="stat-card stat-card-link">
+        <div class="stat-value">{{ stats.total_entries }}</div>
+        <div class="stat-label">Total Entries</div>
+    </a>
+    {% for status, count in stats.by_status.items() %}
+    <a href="{{ '/review?status=' + status if status in ('llm_pending_review', 'needs_review') else '/browse?status=' + status }}"
+       class="stat-card stat-card-link {{ 'stat-warning' if status in ('llm_pending_review', 'needs_review') else '' }}">
+        <div class="stat-value">{{ count }}</div>
+        <div class="stat-label">{{ status }}</div>
+    </a>
+    {% endfor %}
+</div>
+
+<h2>By Source</h2>
+<div class="stat-cards">
+    {% for source, count in stats.by_source.items() %}
+    <a href="/browse?source={{ source }}" class="stat-card stat-card-link">
+        <div class="stat-value">{{ count }}</div>
+        <div class="stat-label">{{ source }}</div>
+    </a>
+    {% endfor %}
+</div>
+
+<div class="quick-links">
+    {% set pending = stats.by_status.get('llm_pending_review', 0) %}
+    {% set needs = stats.by_status.get('needs_review', 0) %}
+    {% if pending > 0 %}
+    <a href="/review?status=llm_pending_review" class="btn btn-primary">
+        Review {{ pending }} LLM-translated terms →
+    </a>
+    {% endif %}
+    {% if needs > 0 %}
+    <a href="/review?status=needs_review" class="btn btn-warning">
+        Fix {{ needs }} terms needing review →
+    </a>
+    {% endif %}
+    {% if pending == 0 and needs == 0 %}
+    <p class="success-message">🎉 All terms reviewed! No pending items.</p>
+    {% endif %}
+</div>
+{% endblock %}

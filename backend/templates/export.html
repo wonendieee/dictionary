@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Export Dictionary</h1>
+
+<!-- CSV Export -->
+<div class="review-card" style="margin-bottom:24px">
+    <h2 style="margin-top:0">CSV Export</h2>
+    <form action="/export/download" method="get" class="review-form" style="max-width:500px">
+        <div style="margin-bottom:16px">
+            <label style="display:block;font-weight:600;margin-bottom:4px">Source</label>
+            <select name="source" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:4px">
+                <option value="all">All Sources</option>
+                <option value="maritime_dict">Maritime Dict ({{ source_counts.maritime_dict }})</option>
+                <option value="imo_extracted">IMO Extracted ({{ source_counts.imo_extracted }})</option>
+                <option value="msc">MSC Only ({{ source_counts.msc }})</option>
+            </select>
+        </div>
+        <div style="margin-bottom:16px">
+            <label style="display:block;font-weight:600;margin-bottom:4px">Format</label>
+            <select name="format" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:4px">
+                <option value="human">Human-readable (section headers, Excel-friendly)</option>
+                <option value="sync">Sync format (importable, includes review_status)</option>
+            </select>
+        </div>
+        <div style="margin-bottom:8px">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" name="freq"> Include Total Frequency column
+            </label>
+        </div>
+        <div style="margin-bottom:20px">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" name="docs"> Include Document Count column
+            </label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg" style="width:100%">Download CSV</button>
+        <p style="margin-top:12px;font-size:0.82em;color:var(--text-secondary)">
+            UTF-8 BOM encoded. <strong>Sync format</strong> exports all columns needed for re-import
+            (english_term, english_term_normalized, chinese_translations, review_status, source).
+        </p>
+    </form>
+</div>
+
+<!-- DB Export -->
+<div class="review-card">
+    <h2 style="margin-top:0">Full Database Download</h2>
+    <p style="color:var(--text-secondary);margin-bottom:16px">
+        Download the complete <code>merged_dictionary.db</code> file.
+        Use this to migrate or sync between computers — import it via the
+        <a href="/import">Import page</a> on the target machine.
+        Contains all entries, review status, IMO metadata, and FTS index.
+    </p>
+    <a href="/export/download-db" class="btn btn-primary btn-lg">Download merged_dictionary.db</a>
+</div>
+{% endblock %}

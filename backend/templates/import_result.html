@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Import Results</h1>
+
+<div class="review-card">
+    <div class="stat-cards" style="margin-bottom:24px">
+        <div class="stat-card">
+            <div class="stat-value">{{ results.total_src }}</div>
+            <div class="stat-label">Entries in uploaded file</div>
+        </div>
+        <div class="stat-card" style="border-left:4px solid #22c55e">
+            <div class="stat-value" style="color:#22c55e">{{ results.updated }}</div>
+            <div class="stat-label">Updated</div>
+        </div>
+        {% if results.added > 0 %}
+        <div class="stat-card" style="border-left:4px solid #3b82f6">
+            <div class="stat-value" style="color:#3b82f6">{{ results.added }}</div>
+            <div class="stat-label">Added (new)</div>
+        </div>
+        {% endif %}
+        {% if results.removed > 0 %}
+        <div class="stat-card" style="border-left:4px solid #f59e0b">
+            <div class="stat-value" style="color:#f59e0b">{{ results.removed }}</div>
+            <div class="stat-label">Removed</div>
+        </div>
+        {% endif %}
+        <div class="stat-card">
+            <div class="stat-value">{{ results.skipped }}</div>
+            <div class="stat-label">Skipped (no change)</div>
+        </div>
+        {% if results.errors %}
+        <div class="stat-card" style="border-left:4px solid #ef4444">
+            <div class="stat-value" style="color:#ef4444">{{ results.errors | length }}</div>
+            <div class="stat-label">Errors</div>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if merge_chinese %}
+    <p style="color:var(--text-secondary);margin-bottom:8px">Chinese translation merge: enabled</p>
+    {% endif %}
+    {% if full_overwrite %}
+    <p style="color:#991b1b;font-weight:600;margin-bottom:8px">Full overwrite mode: database replaced with uploaded DB.</p>
+    {% endif %}
+    {% if add_new %}
+    <p style="color:var(--text-secondary);margin-bottom:8px">New entries added from CSV.</p>
+    {% endif %}
+    {% if remove_unmatched %}
+    <p style="color:#991b1b;font-weight:600;margin-bottom:8px">Unmatched entries removed from database.</p>
+    {% endif %}
+
+    {% if results.errors %}
+    <div style="margin-top:16px;padding:12px;background:#fef2f2;border-radius:6px;color:#991b1b">
+        <strong>Errors:</strong>
+        <ul>
+        {% for err in results.errors %}
+            <li>{{ err }}</li>
+        {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    <div style="margin-top:24px">
+        <a href="/import" class="btn btn-primary">Import Another</a>
+        <a href="/" class="btn">Back to Dashboard</a>
+    </div>
+</div>
+{% endblock %}

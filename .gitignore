@@ -1,0 +1,22 @@
+# Data files (large)
+data/*.db
+data/*.csv
+data/*.txt
+data/*.jsonl
+data/uploads/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+dick/
+
+# Env
+.env
+
+# Docs (generated)
+docs/
+
+# IDE
+.vscode/
+.idea/

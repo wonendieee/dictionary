@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="detail-header">
+    <a href="/browse?{{ list_params }}" class="btn btn-sm">← Back to list</a>
+    <div class="detail-nav">
+        {% if prev_id %}
+        <a href="/edit/{{ prev_id }}?{{ prev_params }}" class="btn btn-sm">← Prev</a>
+        {% endif %}
+        <span>#{{ term.id }}</span>
+        {% if next_id %}
+        <a href="/edit/{{ next_id }}?{{ next_params }}" class="btn btn-sm">Next →</a>
+        {% endif %}
+    </div>
+</div>
+
+{% if request.query_params.get('saved') %}
+<div class="flash-success">✅ Changes saved successfully!</div>
+{% endif %}
+
+<div class="review-card">
+    <form method="post" action="/edit/{{ term.id }}" class="edit-form">
+        <input type="hidden" name="letter" value="{{ letter_filter }}">
+        <input type="hidden" name="source" value="{{ source_filter }}">
+        <input type="hidden" name="status" value="{{ status_filter }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="order" value="{{ order }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        <div class="form-row">
+            <label for="english_term">English Term</label>
+            <input type="text" id="english_term" name="english_term"
+                   value="{{ term.english_term }}" class="form-input"
+                   required>
+        </div>
+        <div class="form-row">
+            <label for="chinese_translation">Chinese Translation</label>
+            <textarea id="chinese_translation" name="chinese_translation" rows="4"
+                      class="form-textarea" required>{{ term.chinese_translations }}</textarea>
+        </div>
+
+        <div class="meta-row" style="margin:16px 0">
+            <span class="badge badge-{{ term.source }}">{{ term.source }}</span>
+            <span class="badge badge-{{ term.review_status }}">{{ term.review_status }}</span>
+            <span>Letter: {{ term.first_letter }}</span>
+            {% if term.total_freq %}<span>Freq: {{ term.total_freq }}</span>{% endif %}
+            {% if term.doc_count %}<span>In {{ term.doc_count }} docs</span>{% endif %}
+            <span>Created: {{ term.created_at }}</span>
+        </div>
+
+        <div class="review-actions">
+            <button type="submit" name="action" value="save" class="btn btn-primary btn-lg">💾 Save</button>
+        </div>
+    </form>
+</div>
+
+{% if term.sample_contexts %}
+<div class="detail-section">
+    <h3>📄 Sample Contexts (from IMO documents)</h3>
+    {% for ctx in term.sample_contexts.split('|')[:5] %}
+    <div class="context-block">{{ ctx.strip() }}</div>
+    {% endfor %}
+</div>
+{% endif %}
+
+{% if term.imo_llm_translation %}
+<div class="detail-section">
+    <h3>🤖 Original LLM Translation</h3>
+    <div class="llm-info">
+        <strong>Model:</strong> {{ term.model_used or 'N/A' }}<br>
+        <strong>Raw output:</strong>
+        <div class="context-block">{{ term.imo_llm_translation }}</div>
+    </div>
+</div>
+{% endif %}
+
+{% if term.score %}
+<div class="detail-section">
+    <h3>📊 Extraction Stats</h3>
+    <table class="info-table">
+        <tr><td>TF-IDF Score</td><td>{{ "%.2f"|format(term.score) }}</td></tr>
+        <tr><td>Total Frequency</td><td>{{ term.total_freq }}</td></tr>
+        <tr><td>Document Count</td><td>{{ term.doc_count }}</td></tr>
+    </table>
+</div>
+{% endif %}
+
+<script>
+document.getElementById('chinese_translation').focus();
+document.addEventListener('keydown', function(e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        document.querySelector('button[value="save"]').click();
+    }
+});
+</script>
+
+<style>
+.edit-form { margin: 8px 0; }
+.form-row { margin-bottom: 16px; }
+.form-row label {
+    display: block; font-weight: 600; margin-bottom: 4px; color: var(--text-secondary);
+}
+.form-input, .form-textarea {
+    width: 100%; padding: 10px 14px; border: 2px solid var(--border);
+    border-radius: 6px; font-size: 1.05em; font-family: inherit;
+    transition: border-color 0.15s;
+}
+.form-input:focus, .form-textarea:focus { border-color: var(--primary); outline: none; }
+.flash-success {
+    background: #e8f5e9; color: #107c10; padding: 12px 20px;
+    border-radius: 6px; margin-bottom: 16px; font-weight: 500;
+    animation: fadeOut 2s 1s forwards;
+}
+@keyframes fadeOut { to { opacity: 0; } }
+.review-card { background: var(--surface); border-radius: 8px; padding: 24px; margin: 16px 0;
+    box-shadow: var(--shadow); }
+.review-actions { margin: 16px 0; display: flex; gap: 12px; flex-wrap: wrap; }
+.detail-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.meta-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.detail-section { background: var(--surface); border-radius: 8px; padding: 24px; margin: 16px 0;
+    box-shadow: var(--shadow); }
+.detail-section h3 { margin-top: 0; }
+.context-block { background: var(--bg); padding: 12px; border-radius: 6px; margin: 8px 0;
+    font-family: 'Segoe UI', sans-serif; line-height: 1.6; border-left: 4px solid var(--primary); }
+.info-table { width: 100%; border-collapse: collapse; }
+.info-table td { padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.info-table td:first-child { color: var(--text-secondary); width: 180px; }
+</style>
+{% endblock %}

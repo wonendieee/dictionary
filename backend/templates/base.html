@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dictionary Review — 航海词典校核</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <nav class="sidebar">
+        <div class="sidebar-brand">Maritime Dict</div>
+        <a href="/" class="nav-item {{ 'active' if active_page == 'dashboard' else '' }}">
+            <span class="nav-icon">📊</span> Dashboard
+        </a>
+        <a href="/browse" class="nav-item {{ 'active' if active_page == 'browse' else '' }}">
+            <span class="nav-icon">📖</span> Browse All
+        </a>
+        <a href="/review" class="nav-item {{ 'active' if active_page == 'review' else '' }}">
+            <span class="nav-icon">📝</span> Review Queue
+        </a>
+        <a href="/search" class="nav-item {{ 'active' if active_page == 'search' else '' }}">
+            <span class="nav-icon">🔍</span> Search
+        </a>
+        <a href="/export" class="nav-item">
+            <span class="nav-icon">📥</span> Export
+        </a>
+        <a href="/import" class="nav-item {{ 'active' if active_page == 'import' else '' }}">
+            <span class="nav-icon">📤</span> Import
+        </a>
+    </nav>
+    <main class="content">
+        {% block content %}{% endblock %}
+    </main>
+    <script src="/static/app.js"></script>
+</body>
+</html>

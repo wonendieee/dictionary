@@ -3,21 +3,22 @@ import json
 import asyncio
 import tempfile
 import uuid
+import logging
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Request
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 from fastapi.responses import FileResponse, StreamingResponse
-from app.database import get_connection, get_job as db_get_job, get_job_history, delete_job
-from app.services.job_manager import process_job, create_job_from_upload, UPLOAD_DIR
+from app.database import get_connection, get_job as db_get_job, get_job_history, delete_job, update_job_status
+from app.services.job_manager import (
+    process_job, upload_and_parse, UPLOAD_DIR,
+)
 from app.services.pdf_parser import is_small_file
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/translate", tags=["translate"])
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
-MAGIC_BYTES = {
-    b"%PDF": "pdf",
-    b"PK\x03\x04": "docx",
-}
+MAGIC_BYTES = {b"%PDF": "pdf", b"PK\x03\x04": "docx"}
 MAX_FILE_SIZE = 100 * 1024 * 1024
 
 
@@ -32,47 +33,78 @@ def _validate_file(filename: str, content: bytes) -> str:
 
 
 @router.post("")
-async def create_translation(
-    file: UploadFile = File(...),
-    source_lang: str = Form("English"),
-    target_lang: str = Form("Simplified Chinese"),
-    glossary_sources: str = Form("[]"),
-    output_formats: str = Form('["original","bilingual"]'),
-):
+async def upload_file(file: UploadFile = File(...)):
+    """Upload file, parse it, return job_id + preview. Does NOT start translation."""
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(400, "File exceeds 100MB limit")
 
     file_type = _validate_file(file.filename or "unknown", content)
 
-    tmp_dir = Path(tempfile.gettempdir())
-    tmp_path = tmp_dir / f"{uuid.uuid4().hex}_{file.filename}"
+    tmp_path = Path(tempfile.gettempdir()) / f"{uuid.uuid4().hex}_{file.filename}"
     tmp_path.write_bytes(content)
 
     try:
+        job_id, preview_text, page_count = upload_and_parse(
+            str(tmp_path), file.filename, file_type, len(content)
+        )
+        return {
+            "job_id": job_id,
+            "filename": file.filename,
+            "file_type": file_type,
+            "file_size_bytes": len(content),
+            "status": "pending",
+            "text_preview": preview_text,
+            "page_count": page_count,
+        }
+    except Exception as e:
+        logger.exception("Upload+parse failed")
+        raise HTTPException(500, str(e))
+
+
+@router.post("/{job_id}/start")
+async def start_translation(
+    job_id: int,
+    source_lang: str = Form("English"),
+    target_lang: str = Form("Simplified Chinese"),
+    glossary_sources: str = Form("[]"),
+    output_formats: str = Form('["original","bilingual"]'),
+):
+    """Start translation on a previously uploaded job."""
+    conn = get_connection()
+    try:
+        job = db_get_job(conn, job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if job["status"] not in ("pending", "failed"):
+            raise HTTPException(400, f"Job already in {job['status']} state")
+
         glossary_list = json.loads(glossary_sources)
         output_list = json.loads(output_formats)
-    except json.JSONDecodeError:
-        raise HTTPException(400, "Invalid JSON in glossary_sources or output_formats")
 
-    job_id = create_job_from_upload(
-        str(tmp_path), file.filename, file_type, len(content),
-        source_lang, target_lang, glossary_list, output_list
-    )
-
-    job_file = UPLOAD_DIR / str(job_id) / file.filename
-
-    if file_type == "pdf" and not is_small_file(job_file):
-        asyncio.create_task(
-            process_job(job_id, job_file, file_type, source_lang, target_lang,
-                       glossary_list, output_list)
+        # Update job with translation settings
+        conn.execute(
+            """UPDATE translation_jobs SET source_lang=?, target_lang=?,
+               glossary_sources=?, output_formats=?, status='pending', error_message=NULL,
+               progress=0.0 WHERE id=?""",
+            (source_lang, target_lang, glossary_sources, output_formats, job_id)
         )
-        return {"job_id": job_id, "status": "processing", "progress": 0.0}
+        conn.commit()
 
-    await process_job(job_id, job_file, file_type, source_lang, target_lang,
-                     glossary_list, output_list)
+        job_file = UPLOAD_DIR / str(job_id) / job["filename"]
 
-    return _build_response(job_id)
+        if job["file_type"] == "pdf" and not is_small_file(job_file):
+            asyncio.create_task(
+                process_job(job_id, job_file, job["file_type"],
+                           source_lang, target_lang, glossary_list, output_list)
+            )
+            return {"job_id": job_id, "status": "processing", "progress": 0.0}
+
+        await process_job(job_id, job_file, job["file_type"],
+                         source_lang, target_lang, glossary_list, output_list)
+        return _build_response(job_id)
+    finally:
+        conn.close()
 
 
 @router.get("/{job_id}")
@@ -86,20 +118,32 @@ async def stream_progress(job_id: int):
         conn = get_connection()
         try:
             last_progress = -1.0
+            last_log_pos = 0
             while True:
                 job = db_get_job(conn, job_id)
                 if not job:
                     yield f"event: error\ndata: Job not found\n\n"
                     return
+
                 current_progress = job["progress"] or 0.0
-                if abs(current_progress - last_progress) > 0.01:
+                if abs(current_progress - last_progress) > 0.005:
                     last_progress = current_progress
                     yield f"event: progress\ndata: {json.dumps({'progress': current_progress, 'status': job['status']})}\n\n"
+
+                # Send new log lines
+                log_text = job.get("progress_log") or ""
+                if len(log_text) > last_log_pos:
+                    new_lines = log_text[last_log_pos:]
+                    last_log_pos = len(log_text)
+                    for line in new_lines.strip().split("\n"):
+                        if line.strip():
+                            yield f"event: log\ndata: {json.dumps({'msg': line.strip()})}\n\n"
+
                 if job["status"] in ("completed", "failed", "cancelled"):
                     evt = "complete" if job["status"] == "completed" else "error"
                     yield f"event: {evt}\ndata: {json.dumps({'status': job['status'], 'error': job.get('error_message')})}\n\n"
                     return
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.3)
         finally:
             conn.close()
 
@@ -179,8 +223,8 @@ def _job_dict(job: dict) -> dict:
             chars = 0
             for b in blocks:
                 t = b.get("text", "")
-                if chars + len(t) > 3000:
-                    lines.append(t[:3000 - chars] + "...")
+                if chars + len(t) > 5000:
+                    lines.append(t[:5000 - chars] + "...")
                     break
                 lines.append(t)
                 chars += len(t) + 1

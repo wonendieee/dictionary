@@ -246,7 +246,14 @@ h2 { font-size: 1.3em; font-weight: 600; margin: 24px 0 16px; color: var(--text-
 .progress-section { margin-top: 24px; }
 .progress-bar { height: 8px; background: #e8eaed; border-radius: 4px; overflow: hidden; margin-bottom: 8px; }
 .progress-fill { height: 100%; background: linear-gradient(90deg, var(--primary), #4285f4); border-radius: 4px; transition: width 0.3s; }
-.progress-text { text-align: center; color: var(--text-secondary); font-size: 14px; }
+.progress-text { text-align: center; color: var(--text-secondary); font-size: 14px; margin-bottom: 8px; }
+.progress-log {
+    margin-top: 12px; max-height: 200px; overflow-y: auto;
+    background: #1e1e1e; color: #d4d4d4; border-radius: 6px;
+    padding: 10px 14px; font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+    font-size: 0.8em; line-height: 1.6;
+}
+.log-line { padding: 1px 0; white-space: pre-wrap; word-break: break-all; }
 
 .result-section { margin-top: 24px; }
 .result-section h2 { margin-bottom: 16px; }

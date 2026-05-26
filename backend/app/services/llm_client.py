@@ -30,7 +30,7 @@ class LLMConfig:
     api_key: str
     base_url: str
     model: str
-    max_tokens: int = 4096
+    max_tokens: int = 16384
     temperature: float = 0.3
 
     @classmethod
@@ -81,7 +81,7 @@ async def _call_llm(client: httpx.AsyncClient, config: LLMConfig,
                     system_prompt: str, user_msg: str, block_count: int,
                     max_retries: int = 3) -> list[dict]:
     """Make API call with retry logic."""
-    default_blocks = [{"id": i, "translated": "?translation failed"} for i in range(block_count)]
+    default_blocks = [{"id": i, "text": "?translation failed"} for i in range(block_count)]
 
     for attempt in range(max_retries):
         try:
@@ -96,6 +96,56 @@ async def _call_llm(client: httpx.AsyncClient, config: LLMConfig,
             if attempt < max_retries - 1:
                 await asyncio.sleep(2 ** attempt)
     return default_blocks
+
+
+def _parse_json_response(content: str) -> dict | None:
+    """Parse LLM JSON response, with recovery for truncation."""
+    cleaned = content.strip()
+    # Remove markdown code fences if present
+    if cleaned.startswith("```"):
+        lines = cleaned.split("\n")
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines)
+
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        pass
+
+    # Strategy 1: close unbalanced brackets at the end
+    for _ in range(3):
+        open_braces = cleaned.count("{") - cleaned.count("}")
+        open_brackets = cleaned.count("[") - cleaned.count("]")
+        if open_braces <= 0 and open_brackets <= 0:
+            break
+        fixes = []
+        if cleaned.rstrip()[-1:] in ('"', '\\'):
+            fixes.append('"')
+        fixes.extend(["]" * max(0, open_brackets), "}" * max(0, open_braces)])
+        if fixes:
+            cleaned = cleaned.rstrip().rstrip(",") + "".join(fixes)
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            continue
+
+    # Strategy 2: truncate at last complete entry boundary
+    # Find last occurrence of "}, {" or "}\n{" — a complete entry followed by another
+    import re
+    boundaries = list(re.finditer(r'\}\s*,\s*\{', cleaned))
+    if boundaries:
+        # Cut after the last complete entry's closing brace
+        cut = boundaries[-1].start() + 1  # position right after "}"
+        truncated = cleaned[:cut] + "]}"
+        try:
+            return json.loads(truncated)
+        except json.JSONDecodeError:
+            pass
+
+    return None
 
 
 async def _call_openai_compatible(client: httpx.AsyncClient, config: LLMConfig,
@@ -117,7 +167,10 @@ async def _call_openai_compatible(client: httpx.AsyncClient, config: LLMConfig,
         return None
     data = r.json()
     content = data["choices"][0]["message"]["content"].strip()
-    parsed = json.loads(content)
+    parsed = _parse_json_response(content)
+    if parsed is None:
+        logger.warning(f"LLM returned unparseable JSON (first 200): {content[:200]}")
+        return None
     return parsed.get("translated_blocks", [])
 
 
@@ -137,7 +190,10 @@ async def _call_anthropic(client: httpx.AsyncClient, config: LLMConfig,
         return None
     data = r.json()
     content = data["content"][0]["text"].strip()
-    parsed = json.loads(content)
+    parsed = _parse_json_response(content)
+    if parsed is None:
+        logger.warning(f"Anthropic returned unparseable JSON (first 200): {content[:200]}")
+        return None
     return parsed.get("translated_blocks", [])
 
 

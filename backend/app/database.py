@@ -279,6 +279,7 @@ def run_migrations(conn: sqlite3.Connection):
             output_bilingual_path TEXT,
             total_terms_matched INTEGER DEFAULT 0,
             llm_tokens_used     INTEGER DEFAULT 0,
+            progress_log        TEXT DEFAULT '',
             created_at          TEXT DEFAULT (datetime('now')),
             completed_at        TEXT
         );
@@ -295,11 +296,12 @@ def run_migrations(conn: sqlite3.Connection):
         );
     """)
 
-    # Add subcategory column to imo_terms if missing
-    try:
-        conn.execute("ALTER TABLE imo_terms ADD COLUMN subcategory TEXT")
-    except sqlite3.OperationalError:
-        pass
+    # Add new columns to existing tables if missing
+    for col, table in [("subcategory", "imo_terms"), ("progress_log", "translation_jobs")]:
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+        except sqlite3.OperationalError:
+            pass
 
 
 def seed_sources(conn: sqlite3.Connection):

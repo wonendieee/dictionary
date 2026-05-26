@@ -82,6 +82,7 @@ if (textarea) {
     var startBtn = document.getElementById('start-btn');
     var progressSection = document.getElementById('progress-section');
     var resultSection = document.getElementById('result-section');
+    var logContainer = null;
 
     if (!uploadZone) { /* not on translate page */ } else { initTranslate(); }
 
@@ -94,20 +95,15 @@ if (textarea) {
                 data.sources.forEach(function(s) { buildSourceCheckbox(tree, s, 0, ''); });
             });
 
-        // Cascading checkbox logic for source tree
         document.getElementById('source-tree').addEventListener('change', function(e) {
             var cb = e.target;
             if (cb.type !== 'checkbox') return;
-
             var fullName = cb.value;
-            var isParent = cb.hasAttribute('data-has-children');
-            var parentName = cb.getAttribute('data-parent');
-
-            if (isParent) {
+            if (cb.hasAttribute('data-has-children')) {
                 var children = document.querySelectorAll('#source-tree input[data-parent="' + fullName + '"]');
                 children.forEach(function(child) { child.checked = cb.checked; });
             }
-
+            var parentName = cb.getAttribute('data-parent');
             if (parentName) {
                 var siblings = document.querySelectorAll('#source-tree input[data-parent="' + parentName + '"]');
                 var allChecked = true;
@@ -120,11 +116,10 @@ if (textarea) {
         fetch('/api/v1/llm/config')
             .then(function(r) { return r.json(); })
             .then(function(cfg) {
-                document.getElementById('current-model').textContent =
-                    cfg.provider + ' / ' + cfg.model;
+                document.getElementById('current-model').textContent = cfg.provider + ' / ' + cfg.model;
             })
             .catch(function() {
-                document.getElementById('current-model').textContent = '(未配置)';
+                document.getElementById('current-model').textContent = '(not configured)';
             });
 
         uploadZone.addEventListener('click', function() { fileInput.click(); });
@@ -151,12 +146,8 @@ if (textarea) {
         cb.value = fullName;
         cb.checked = true;
         cb.setAttribute('data-source-name', source.name);
-        if (parentPrefix) {
-            cb.setAttribute('data-parent', parentPrefix);
-        }
-        if (source.children && source.children.length > 0) {
-            cb.setAttribute('data-has-children', '1');
-        }
+        if (parentPrefix) cb.setAttribute('data-parent', parentPrefix);
+        if (source.children && source.children.length > 0) cb.setAttribute('data-has-children', '1');
         label.appendChild(cb);
         label.appendChild(document.createTextNode(
             (source.display_name || source.name) + ' (' + source.term_count.toLocaleString() + ')'
@@ -168,22 +159,12 @@ if (textarea) {
         }
     }
 
-    var selectedFile = null;
     var currentJobId = null;
-    var previewInterval = null;
 
-    function handleFile(file) {
-        if (!file) return;
-        var ext = file.name.split('.').pop().toLowerCase();
-        if (['pdf', 'docx'].indexOf(ext) === -1) { alert('Only PDF and DOCX supported'); return; }
-        selectedFile = file;
-        filenameDisplay.textContent = file.name + ' (' + (file.size / 1024 / 1024).toFixed(1) + ' MB)';
-        filenameDisplay.style.display = 'block';
-        startBtn.disabled = false;
-    }
-
-    function showPreview(text) {
+    function showPreview(text, pageCount) {
         var previewBody = document.getElementById('preview-body');
+        var pageInfo = document.getElementById('preview-page-info');
+        if (pageCount) pageInfo.textContent = pageCount + ' pages';
         if (text) {
             previewBody.innerHTML = '<pre class="preview-text">' + escapeHtml(text) + '</pre>';
         }
@@ -195,24 +176,45 @@ if (textarea) {
         return div.innerHTML;
     }
 
-    function updatePreviewFromJob(jobId) {
-        fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(function(data) {
-            if (data.text_preview) {
-                showPreview(data.text_preview);
-                // Stop polling once we have preview text
-                if (previewInterval) { clearInterval(previewInterval); previewInterval = null; }
-            }
-        });
+    async function handleFile(file) {
+        if (!file) return;
+        var ext = file.name.split('.').pop().toLowerCase();
+        if (['pdf', 'docx'].indexOf(ext) === -1) { alert('Only PDF and DOCX supported'); return; }
+
+        filenameDisplay.textContent = file.name + ' (' + (file.size / 1024 / 1024).toFixed(1) + ' MB) — Uploading...';
+        filenameDisplay.style.display = 'block';
+        startBtn.disabled = true;
+
+        var formData = new FormData();
+        formData.append('file', file);
+
+        var r = await fetch('/api/v1/translate', { method: 'POST', body: formData });
+        var data = await r.json();
+
+        if (data.job_id) {
+            currentJobId = data.job_id;
+            filenameDisplay.textContent = file.name + ' (' + (file.size / 1024 / 1024).toFixed(1) + ' MB) — Ready';
+            if (data.text_preview) showPreview(data.text_preview, data.page_count);
+            startBtn.disabled = false;
+            resultSection.style.display = 'none';
+            progressSection.style.display = 'none';
+        } else {
+            filenameDisplay.textContent = file.name + ' — Upload failed';
+        }
     }
 
     async function startTranslation() {
-        if (!selectedFile) return;
+        if (!currentJobId) return;
         startBtn.disabled = true;
         progressSection.style.display = 'block';
-        progressSection.innerHTML = '<div class="progress-bar"><div class="progress-fill" style="width:0%"></div></div><p class="progress-text">Uploading...</p>';
+        resultSection.style.display = 'none';
+        progressSection.innerHTML =
+            '<div class="progress-bar"><div class="progress-fill" style="width:0%"></div></div>' +
+            '<p class="progress-text">Starting...</p>' +
+            '<div class="progress-log" id="progress-log"></div>';
+        logContainer = document.getElementById('progress-log');
 
         var formData = new FormData();
-        formData.append('file', selectedFile);
         formData.append('source_lang', document.getElementById('lang-dir').value === 'en2zh' ? 'English' : 'Simplified Chinese');
         formData.append('target_lang', document.getElementById('lang-dir').value === 'en2zh' ? 'Simplified Chinese' : 'English');
 
@@ -227,24 +229,25 @@ if (textarea) {
         if (document.getElementById('fmt-bilingual').checked) outputFormats.push('bilingual');
         formData.append('output_formats', JSON.stringify(outputFormats));
 
-        var r = await fetch('/api/v1/translate', { method: 'POST', body: formData });
+        var r = await fetch('/api/v1/translate/' + currentJobId + '/start', { method: 'POST', body: formData });
         var data = await r.json();
-
-        if (data.text_preview) {
-            showPreview(data.text_preview);
-        }
 
         if (data.status === 'completed') {
             showResult(data);
         } else if (data.status === 'processing') {
-            currentJobId = data.job_id;
-            // Poll for preview text every 1.5s until available
-            if (!data.text_preview) {
-                previewInterval = setInterval(function() { updatePreviewFromJob(data.job_id); }, 1500);
-            }
-            subscribeProgress(data.job_id);
+            subscribeProgress(currentJobId);
         } else {
             progressSection.innerHTML = '<p class="error">Translation failed to start</p>';
+        }
+    }
+
+    function appendLog(msg) {
+        if (logContainer) {
+            var line = document.createElement('div');
+            line.className = 'log-line';
+            line.textContent = msg;
+            logContainer.appendChild(line);
+            logContainer.scrollTop = logContainer.scrollHeight;
         }
     }
 
@@ -253,28 +256,31 @@ if (textarea) {
         evtSource.addEventListener('progress', function(e) {
             var d = JSON.parse(e.data);
             var pct = Math.round(d.progress * 100);
-            progressSection.innerHTML = '<div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%"></div></div><p class="progress-text">' + pct + '% &mdash; ' + statusLabel(d.status) + '</p>';
-            if (pct >= 15 && previewInterval) {
-                updatePreviewFromJob(jobId);
-            }
+            var fill = progressSection.querySelector('.progress-fill');
+            if (fill) fill.style.width = pct + '%';
+            var text = progressSection.querySelector('.progress-text');
+            if (text) text.textContent = pct + '% — ' + statusLabel(d.status);
+        });
+        evtSource.addEventListener('log', function(e) {
+            var d = JSON.parse(e.data);
+            appendLog(d.msg);
         });
         evtSource.addEventListener('complete', function() {
             evtSource.close();
-            if (previewInterval) { clearInterval(previewInterval); previewInterval = null; }
             fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(function(data) {
                 if (data.text_preview) showPreview(data.text_preview);
+                appendLog('Done!');
                 showResult(data);
             });
         });
         evtSource.addEventListener('error', function() {
             evtSource.close();
-            if (previewInterval) { clearInterval(previewInterval); previewInterval = null; }
-            progressSection.innerHTML = '<p class="error">Translation failed. Check history for details.</p>';
+            appendLog('ERROR: Translation failed');
+            progressSection.innerHTML += '<p class="error">Translation failed. Check history for details.</p>';
         });
     }
 
     function showResult(data) {
-        progressSection.style.display = 'none';
         resultSection.style.display = 'block';
         resultSection.innerHTML =
             '<h2>Translation Complete</h2>' +

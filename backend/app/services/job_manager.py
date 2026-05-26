@@ -23,22 +23,87 @@ UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data" / "up
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _append_log(conn, job_id: int, msg: str):
+    """Append a message to the job's progress log."""
+    conn.execute(
+        "UPDATE translation_jobs SET progress_log = COALESCE(progress_log,'') || ? WHERE id=?",
+        (msg + "\n", job_id)
+    )
+    conn.commit()
+
+
+def upload_and_parse(filepath: str, original_filename: str, file_type: str,
+                     file_size: int) -> tuple[int, str, int]:
+    """Upload file, create job, parse and return (job_id, preview_text, page_count)."""
+    import shutil
+    conn = get_connection()
+    try:
+        job_id = create_job(conn, original_filename, file_type, file_size,
+                          "en", "zh", "[]", '["original","bilingual"]')
+        job_dir = UPLOAD_DIR / str(job_id)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        dest = job_dir / original_filename
+        shutil.move(filepath, str(dest))
+
+        update_job_status(conn, job_id, "parsing", progress=0.05)
+        _append_log(conn, job_id, f"Parsing {file_type.upper()} file: {original_filename}")
+
+        if file_type == "pdf":
+            blocks, formulas, images = parse_pdf(dest)
+        else:
+            blocks = parse_docx(dest)
+            formulas, images = [], []
+
+        page_count = max(b.page for b in blocks) + 1 if blocks else 1
+        _append_log(conn, job_id, f"Extracted {len(blocks)} text blocks from {page_count} pages")
+
+        parsed_json = json.dumps(
+            [{"id": b.id, "text": b.text, "page": b.page, "type": b.block_type} for b in blocks],
+            ensure_ascii=False
+        )
+        conn.execute(
+            "UPDATE translation_jobs SET parsed_text=?, status='pending', progress=0.1 WHERE id=?",
+            (parsed_json, job_id)
+        )
+        conn.commit()
+
+        # Build preview
+        lines = []
+        chars = 0
+        for b in blocks:
+            t = b.text
+            if chars + len(t) > 5000:
+                lines.append(t[:5000 - chars] + "...")
+                break
+            lines.append(t)
+            chars += len(t) + 1
+        preview_text = "\n\n".join(lines)
+
+        return job_id, preview_text, page_count
+    finally:
+        conn.close()
+
+
 async def process_job(job_id: int, file_path: Path, file_type: str,
                       source_lang: str, target_lang: str,
                       glossary_sources: list[str], output_formats: list[str]):
     """Run full translation pipeline for a job. Updates DB as it progresses."""
     conn = get_connection()
     try:
-        update_job_status(conn, job_id, "parsing", progress=0.1)
+        _append_log(conn, job_id, "Starting translation pipeline")
 
+        update_job_status(conn, job_id, "parsing", progress=0.1)
         if file_type == "pdf":
             blocks, formulas, images = parse_pdf(file_path)
         else:
             blocks = parse_docx(file_path)
             formulas, images = [], []
+        _append_log(conn, job_id, f"Parsed {len(blocks)} blocks")
 
         update_job_status(conn, job_id, "translating", progress=0.2)
         high_conf, low_conf = load_glossary(glossary_sources)
+        _append_log(conn, job_id, f"Loaded glossary: {len(high_conf)} high-confidence + {len(low_conf)} low-confidence terms")
+
         all_matches = []
         for block in blocks:
             if block.block_type == "formula":
@@ -46,11 +111,15 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
             new_text, matches = match_and_replace(block.text, high_conf)
             block.text = new_text
             all_matches.extend(matches)
+        _append_log(conn, job_id, f"Term matching: {len(all_matches)} replacements")
 
         translatable = [b for b in blocks if b.block_type != "formula"]
         chunks = chunk_blocks(translatable, max_tokens=4000)
+        _append_log(conn, job_id, f"Split into {len(chunks)} chunks for LLM translation")
 
         config = LLMConfig.from_env()
+        _append_log(conn, job_id, f"LLM: {config.provider}/{config.model}")
+
         translated: dict[int, str] = {}
         total_tokens = 0
         concurrency = 5 if len(chunks) > 1 else 1
@@ -75,14 +144,18 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
                 all_results.extend(batch_results)
                 progress = 0.2 + 0.6 * min(i + batch_size, len(tasks)) / len(tasks)
                 update_job_status(conn, job_id, "translating", progress=progress)
+                done = min(i + batch_size, len(tasks))
+                _append_log(conn, job_id, f"Translated chunk {done}/{len(tasks)}")
 
         for chunk_results in all_results:
             for item in chunk_results:
                 translated[item["id"]] = item.get("text", "")
 
         total_tokens = sum(len(b.text) for b in blocks) * 2
+        _append_log(conn, job_id, f"Translation complete, ~{total_tokens} tokens used")
 
         update_job_status(conn, job_id, "assembling", progress=0.85)
+        _append_log(conn, job_id, "Assembling output files...")
 
         job_dir = UPLOAD_DIR / str(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -124,9 +197,11 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
         update_job_outputs(conn, job_id, original_output, bilingual_output,
                           parsed_json, term_map_json, len(all_matches), total_tokens)
         update_job_status(conn, job_id, "completed", progress=1.0)
+        _append_log(conn, job_id, "Done!")
 
     except Exception as e:
         logger.exception(f"Job {job_id} failed")
+        _append_log(conn, job_id, f"ERROR: {e}")
         update_job_status(conn, job_id, "failed", progress=0.0, error=str(e))
     finally:
         conn.close()
@@ -135,7 +210,7 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
 def create_job_from_upload(filepath: str, original_filename: str, file_type: str,
                            file_size: int, source_lang: str, target_lang: str,
                            glossary_sources: list[str], output_formats: list[str]) -> int:
-    """Create job record and move file to uploads dir."""
+    """Create job record and move file to uploads dir. (Kept for backward compat.)"""
     import shutil
     conn = get_connection()
     try:

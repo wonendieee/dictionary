@@ -3,7 +3,8 @@ import fitz
 
 
 def build_translated_pdf(original_path: Path, translated: dict[int, str],
-                         output_path: Path, formulas: list[dict] = None):
+                         output_path: Path, formulas: list[dict] = None,
+                         fontname: str = "china-s"):
     """Build PDF with translated text at original positions."""
     doc = fitz.open(str(original_path))
 
@@ -23,15 +24,14 @@ def build_translated_pdf(original_path: Path, translated: dict[int, str],
                 fontsize = 10
                 rc = page.insert_textbox(
                     rect, translation,
-                    fontname="china-s",
+                    fontname=fontname,
                     fontsize=fontsize,
                     align=fitz.TEXT_ALIGN_LEFT,
                 )
-                # If overflow, try smaller fonts
                 if rc < 0:
                     for fs in [9, 8, 7]:
                         rc = page.insert_textbox(
-                            rect, translation, fontname="china-s",
+                            rect, translation, fontname=fontname,
                             fontsize=fs, align=fitz.TEXT_ALIGN_LEFT
                         )
                         if rc >= 0:
@@ -43,7 +43,7 @@ def build_translated_pdf(original_path: Path, translated: dict[int, str],
 
 
 def build_bilingual_pdf(original_path: Path, translated_path: Path, output_path: Path):
-    """Build bilingual PDF: alternating original → translated pages."""
+    """Build bilingual PDF: alternating original -> translated pages."""
     orig = fitz.open(str(original_path))
     trans = fitz.open(str(translated_path))
     dst = fitz.open()

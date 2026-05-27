@@ -27,7 +27,7 @@ def main():
 
     threading.Thread(target=open_browser, daemon=True).start()
 
-    print(f"Starting Dictionary Review Server at http://{host}:{port}")
+    print(f"Starting Dictionary Server at http://{host}:{port}")
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 

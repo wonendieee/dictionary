@@ -39,12 +39,10 @@
 <table class="data-table">
     <thead>
         <tr>
-            <th style="width:35%"><a href="?status={{ status_filter }}&source={{ source_filter }}&letter={{ letter_filter | urlencode }}&sort=term&order={{ 'desc' if sort=='term' and order=='asc' else 'asc' }}" class="sort-link">English Term {{ '▲' if sort=='term' and order=='asc' else '▼' if sort=='term' else '' }}</a></th>
-            <th style="width:35%">Chinese Translation</th>
-            <th style="width:8%">Source</th>
-            <th style="width:8%"><a href="?status={{ status_filter }}&source={{ source_filter }}&letter={{ letter_filter | urlencode }}&sort=freq&order={{ 'asc' if sort=='freq' and order=='desc' else 'desc' }}" class="sort-link">Freq {{ '▼' if sort=='freq' and order=='desc' else '▲' if sort=='freq' else '▼' }}</a></th>
-            <th style="width:7%"><a href="?status={{ status_filter }}&source={{ source_filter }}&letter={{ letter_filter | urlencode }}&sort=docs&order={{ 'asc' if sort=='docs' and order=='desc' else 'desc' }}" class="sort-link">Docs {{ '▼' if sort=='docs' and order=='desc' else '▲' if sort=='docs' else '' }}</a></th>
-            <th style="width:7%">Actions</th>
+            <th style="width:38%"><a href="?status={{ status_filter }}&source={{ source_filter }}&letter={{ letter_filter | urlencode }}&sort=term&order={{ 'desc' if sort=='term' and order=='asc' else 'asc' }}" class="sort-link">English Term {{ '▲' if sort=='term' and order=='asc' else '▼' if sort=='term' else '' }}</a></th>
+            <th style="width:38%">Chinese Translation</th>
+            <th style="width:10%">Source</th>
+            <th style="width:14%">Actions</th>
         </tr>
     </thead>
     <tbody>
@@ -53,15 +51,13 @@
             <td class="term-en">{{ term.english_term }}</td>
             <td class="term-zh">{{ term.chinese_translations }}</td>
             <td><span class="badge badge-{{ term.source }}">{{ term.source }}</span></td>
-            <td style="text-align:center;font-weight:500">{{ term.total_freq or '-' }}</td>
-            <td style="text-align:center;color:var(--text-secondary)">{{ term.doc_count or '-' }}</td>
             <td class="actions">
                 <a href="/review/{{ term.id }}?sort={{ sort }}&order={{ order }}&status={{ status_filter }}&source={{ source_filter }}&letter={{ letter_filter | urlencode }}&page={{ page }}" class="btn btn-sm">Review</a>
             </td>
         </tr>
         {% endfor %}
         {% if not terms %}
-        <tr><td colspan="6" class="empty">No terms in this queue</td></tr>
+        <tr><td colspan="4" class="empty">No terms in this queue</td></tr>
         {% endif %}
     </tbody>
 </table>

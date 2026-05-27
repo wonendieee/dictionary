@@ -20,8 +20,6 @@
             <span class="badge badge-{{ term.source }}">{{ term.source }}</span>
             <span class="badge badge-{{ term.review_status }}">{{ term.review_status }}</span>
             {% if term.first_letter %}<span>Letter: {{ term.first_letter }}</span>{% endif %}
-            {% if term.total_freq %}<span>Freq: {{ term.total_freq }}</span>{% endif %}
-            {% if term.doc_count %}<span>In {{ term.doc_count }} docs</span>{% endif %}
         </div>
     </div>
 

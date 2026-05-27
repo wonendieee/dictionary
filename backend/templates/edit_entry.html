@@ -41,8 +41,6 @@
             <span class="badge badge-{{ term.source }}">{{ term.source }}</span>
             <span class="badge badge-{{ term.review_status }}">{{ term.review_status }}</span>
             <span>Letter: {{ term.first_letter }}</span>
-            {% if term.total_freq %}<span>Freq: {{ term.total_freq }}</span>{% endif %}
-            {% if term.doc_count %}<span>In {{ term.doc_count }} docs</span>{% endif %}
             <span>Created: {{ term.created_at }}</span>
         </div>
 
@@ -72,16 +70,6 @@
 </div>
 {% endif %}
 
-{% if term.score %}
-<div class="detail-section">
-    <h3>📊 Extraction Stats</h3>
-    <table class="info-table">
-        <tr><td>TF-IDF Score</td><td>{{ "%.2f"|format(term.score) }}</td></tr>
-        <tr><td>Total Frequency</td><td>{{ term.total_freq }}</td></tr>
-        <tr><td>Document Count</td><td>{{ term.doc_count }}</td></tr>
-    </table>
-</div>
-{% endif %}
 
 <script>
 document.getElementById('chinese_translation').focus();

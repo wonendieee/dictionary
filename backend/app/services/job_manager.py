@@ -86,7 +86,8 @@ def upload_and_parse(filepath: str, original_filename: str, file_type: str,
 
 async def process_job(job_id: int, file_path: Path, file_type: str,
                       source_lang: str, target_lang: str,
-                      glossary_sources: list[str], output_formats: list[str]):
+                      glossary_sources: list[str], output_formats: list[str],
+                      translation_font: str = "china-s"):
     """Run full translation pipeline for a job. Updates DB as it progresses."""
     conn = get_connection()
     try:
@@ -114,7 +115,7 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
         _append_log(conn, job_id, f"Term matching: {len(all_matches)} replacements")
 
         translatable = [b for b in blocks if b.block_type != "formula"]
-        chunks = chunk_blocks(translatable, max_tokens=4000)
+        chunks = chunk_blocks(translatable, max_tokens=2000)
         _append_log(conn, job_id, f"Split into {len(chunks)} chunks for LLM translation")
 
         config = LLMConfig.from_env()
@@ -168,15 +169,15 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
 
         if file_type == "docx":
             if original_output:
-                build_translated_docx(file_path, translated, Path(original_output))
+                build_translated_docx(file_path, translated, Path(original_output), translation_font)
             if bilingual_output:
-                build_bilingual_docx(blocks, translated, Path(bilingual_output))
+                build_bilingual_docx(blocks, translated, Path(bilingual_output), translation_font)
         else:
             if original_output:
-                build_translated_pdf(file_path, translated, Path(original_output), formulas)
+                build_translated_pdf(file_path, translated, Path(original_output), formulas, translation_font)
             if bilingual_output:
                 tmp_translated = str(job_dir / "_tmp_translated.pdf")
-                build_translated_pdf(file_path, translated, Path(tmp_translated), formulas)
+                build_translated_pdf(file_path, translated, Path(tmp_translated), formulas, translation_font)
                 build_bilingual_pdf(file_path, Path(tmp_translated), Path(bilingual_output))
 
         parsed_json = json.dumps(

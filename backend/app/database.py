@@ -1,4 +1,5 @@
 """Database access layer for the review interface."""
+import json
 import sqlite3
 from pathlib import Path
 
@@ -294,10 +295,35 @@ def run_migrations(conn: sqlite3.Connection):
             count       INTEGER DEFAULT 1,
             created_at  TEXT DEFAULT (datetime('now'))
         );
+
+        CREATE TABLE IF NOT EXISTS extraction_jobs (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            file_list       TEXT NOT NULL DEFAULT '[]',
+            total_files     INTEGER DEFAULT 0,
+            total_size_bytes INTEGER DEFAULT 0,
+            status          TEXT NOT NULL DEFAULT 'pending',
+            progress        REAL DEFAULT 0.0,
+            progress_log    TEXT DEFAULT '',
+            parsed_text     TEXT,
+            total_terms     INTEGER DEFAULT 0,
+            created_at      TEXT DEFAULT (datetime('now')),
+            completed_at    TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS extraction_terms (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id      INTEGER REFERENCES extraction_jobs(id),
+            term        TEXT NOT NULL,
+            translation TEXT DEFAULT '',
+            frequency   INTEGER DEFAULT 0,
+            doc_count   INTEGER DEFAULT 0,
+            UNIQUE(job_id, term)
+        );
     """)
 
     # Add new columns to existing tables if missing
-    for col, table in [("subcategory", "imo_terms"), ("progress_log", "translation_jobs")]:
+    for col, table in [("subcategory", "imo_terms"), ("progress_log", "translation_jobs"),
+                       ("translation_font", "translation_jobs")]:
         try:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
         except sqlite3.OperationalError:
@@ -470,4 +496,109 @@ def save_term_matches(conn: sqlite3.Connection, job_id: int, matches: list[dict]
             "VALUES (?, ?, ?, ?, ?, ?)",
             (job_id, m["term"], m["translation"], m["confidence"], m["match_type"], m["count"])
         )
+    conn.commit()
+
+
+def get_job_term_frequencies(conn: sqlite3.Connection, job_id: int) -> list[dict]:
+    """Get high-frequency terms extracted from a specific translation job batch."""
+    rows = conn.execute(
+        """SELECT term, translation, SUM(count) as total_count, confidence, match_type
+           FROM term_matches WHERE job_id = ?
+           GROUP BY term ORDER BY total_count DESC""",
+        (job_id,)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_jobs_with_term_stats(conn: sqlite3.Connection) -> list[dict]:
+    """Get all jobs that have term extraction data, with summary stats."""
+    rows = conn.execute(
+        """SELECT j.id, j.filename, j.file_type, j.status,
+                  COUNT(DISTINCT tm.term) as unique_terms,
+                  SUM(tm.count) as total_matches,
+                  j.created_at
+           FROM translation_jobs j
+           JOIN term_matches tm ON tm.job_id = j.id
+           GROUP BY j.id
+           ORDER BY j.created_at DESC"""
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Extraction job accessors
+# ═══════════════════════════════════════════════════════════════
+
+def create_extraction_job(conn: sqlite3.Connection, file_infos: list[dict],
+                          total_size: int) -> int:
+    cur = conn.execute(
+        """INSERT INTO extraction_jobs (file_list, total_files, total_size_bytes)
+           VALUES (?, ?, ?)""",
+        (json.dumps(file_infos), len(file_infos), total_size),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_extraction_job(conn: sqlite3.Connection, job_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM extraction_jobs WHERE id=?", (job_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def update_extraction_job(conn: sqlite3.Connection, job_id: int, status: str,
+                          progress: float | None = None, total_terms: int | None = None):
+    parts = ["status = ?"]
+    params: list = [status]
+    if progress is not None:
+        parts.append("progress = ?")
+        params.append(progress)
+    if total_terms is not None:
+        parts.append("total_terms = ?")
+        params.append(total_terms)
+    if status == "completed":
+        parts.append("completed_at = datetime('now')")
+    params.append(job_id)
+    conn.execute(
+        f"UPDATE extraction_jobs SET {', '.join(parts)} WHERE id=?", params
+    )
+    conn.commit()
+
+
+def save_extraction_terms(conn: sqlite3.Connection, job_id: int, terms: list[dict]):
+    conn.execute("DELETE FROM extraction_terms WHERE job_id=?", (job_id,))
+    for t in terms:
+        conn.execute(
+            """INSERT OR REPLACE INTO extraction_terms
+               (job_id, term, translation, frequency, doc_count)
+               VALUES (?, ?, ?, ?, ?)""",
+            (job_id, t["term"], t.get("translation", ""),
+             t.get("frequency", 0), t.get("doc_count", 0)),
+        )
+    conn.commit()
+
+
+def get_extraction_terms(conn: sqlite3.Connection, job_id: int) -> list[dict]:
+    rows = conn.execute(
+        """SELECT term, translation, frequency, doc_count
+           FROM extraction_terms WHERE job_id = ?
+           ORDER BY frequency DESC""",
+        (job_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_extraction_jobs_list(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        """SELECT id, status, total_files, total_terms, total_size_bytes,
+                  file_list, created_at, completed_at
+           FROM extraction_jobs ORDER BY created_at DESC LIMIT 50"""
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_extraction_job(conn: sqlite3.Connection, job_id: int):
+    conn.execute("DELETE FROM extraction_terms WHERE job_id=?", (job_id,))
+    conn.execute("DELETE FROM extraction_jobs WHERE id=?", (job_id,))
     conn.commit()

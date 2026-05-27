@@ -18,9 +18,10 @@ from .database import (
     get_term_detail, approve_term, reject_term, update_term,
     search_terms, get_letters_distribution,
     run_migrations, seed_sources,
+    get_jobs_with_term_stats, get_job_term_frequencies,
 )
 
-app = FastAPI(title="Dictionary Review Interface", version="0.1.0")
+app = FastAPI(title="Dictionary", version="0.1.0")
 
 
 @app.on_event("startup")
@@ -52,10 +53,12 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 from .api.llm import router as llm_router
 from .api.sources import router as sources_router
 from .api.translate import router as translate_router
+from .api.extract import router as extract_router
 
 app.include_router(llm_router, prefix="/api/v1")
 app.include_router(sources_router, prefix="/api/v1")
 app.include_router(translate_router, prefix="/api/v1")
+app.include_router(extract_router, prefix="/api/v1")
 
 
 def render_template(name: str, context: dict) -> HTMLResponse:
@@ -84,7 +87,7 @@ async def review_list(
     request: Request,
     page: int = Query(1, ge=1),
     status: str = Query("llm_pending_review"),
-    sort: str = Query(default="freq"),
+    sort: str = Query(default="term"),
     order: str = Query(default="desc"),
     source: str = Query(default=""),
     letter: str = Query(default=""),
@@ -122,7 +125,7 @@ async def review_list(
 async def review_detail(
     request: Request,
     entry_id: int,
-    sort: str = Query(default="freq"),
+    sort: str = Query(default="term"),
     order: str = Query(default="desc"),
     status: str = Query(default=""),
     source: str = Query(default=""),
@@ -1070,6 +1073,17 @@ def _parse_csv_rows(csv_path: str) -> list[dict]:
     return rows
 
 
+# ── High-Frequency Terms Extraction ──
+
+@app.get("/terms", response_class=HTMLResponse)
+async def terms_page(request: Request):
+    """High-frequency term extraction page: upload batch, extract with LLM, export/import."""
+    return render_template("terms.html", {
+        "request": request,
+        "active_page": "terms",
+    })
+
+
 # ── Translate ──
 
 @app.get("/translate", response_class=HTMLResponse)
@@ -1079,7 +1093,7 @@ async def translate_page(request: Request):
 
 @app.get("/translate/history", response_class=HTMLResponse)
 async def translate_history_page(request: Request):
-    return render_template("translate_history.html", {"request": request, "active_page": "translate"})
+    return render_template("translate_history.html", {"request": request, "active_page": "translate_history"})
 
 
 # ── Sources ──

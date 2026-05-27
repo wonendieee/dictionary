@@ -34,12 +34,10 @@
     <thead>
         <tr>
             <th style="width:5%">#</th>
-            <th style="width:26%"><a href="?sort=term&order={{ 'desc' if sort=='term' and order=='asc' else 'asc' }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}" class="sort-link">English {{ '▲' if sort=='term' and order=='asc' else '▼' if sort=='term' else '' }}</a></th>
-            <th style="width:25%">Chinese Translation</th>
-            <th style="width:8%"><a href="?sort=freq&order={{ 'asc' if sort=='freq' and order=='desc' else 'desc' }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}" class="sort-link">Freq {{ '▼' if sort=='freq' and order=='desc' else '▲' if sort=='freq' else '' }}</a></th>
-            <th style="width:8%"><a href="?sort=docs&order={{ 'asc' if sort=='docs' and order=='desc' else 'desc' }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}" class="sort-link">Docs {{ '▼' if sort=='docs' and order=='desc' else '▲' if sort=='docs' else '' }}</a></th>
-            <th style="width:8%">Source</th>
-            <th style="width:7%">Status</th>
+            <th style="width:30%"><a href="?sort=term&order={{ 'desc' if sort=='term' and order=='asc' else 'asc' }}&letter={{ letter_filter | urlencode }}&source={{ source_filter }}" class="sort-link">English {{ '▲' if sort=='term' and order=='asc' else '▼' if sort=='term' else '' }}</a></th>
+            <th style="width:30%">Chinese Translation</th>
+            <th style="width:10%">Source</th>
+            <th style="width:10%">Status</th>
             <th style="width:5%">Edit</th>
         </tr>
     </thead>
@@ -49,8 +47,6 @@
             <td style="color:var(--text-secondary);font-size:0.82em">{{ term.id }}</td>
             <td class="term-en">{{ term.english_term }}</td>
             <td class="term-zh">{{ term.chinese_translations }}</td>
-            <td style="font-weight:500;text-align:center">{{ term.total_freq or '-' }}</td>
-            <td style="text-align:center;color:var(--text-secondary)">{{ term.doc_count or '-' }}</td>
             <td><span class="badge badge-{{ term.source }}">{{ term.source }}</span></td>
             <td>
                 {% if term.review_status == 'approved' %}
@@ -67,7 +63,7 @@
         </tr>
         {% endfor %}
         {% if not terms %}
-        <tr><td colspan="8" class="empty">No entries found with these filters</td></tr>
+        <tr><td colspan="6" class="empty">No entries found with these filters</td></tr>
         {% endif %}
     </tbody>
 </table>

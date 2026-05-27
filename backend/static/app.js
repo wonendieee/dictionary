@@ -229,6 +229,9 @@ if (textarea) {
         if (document.getElementById('fmt-bilingual').checked) outputFormats.push('bilingual');
         formData.append('output_formats', JSON.stringify(outputFormats));
 
+        var fontEl = document.getElementById('translation-font');
+        if (fontEl) formData.append('translation_font', fontEl.value);
+
         var r = await fetch('/api/v1/translate/' + currentJobId + '/start', { method: 'POST', body: formData });
         var data = await r.json();
 

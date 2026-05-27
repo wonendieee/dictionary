@@ -3,36 +3,76 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dictionary Review — 航海词典校核</title>
+    <title>Dictionary</title>
     <link rel="stylesheet" href="/static/style.css">
+    <style>
+    .sidebar-group { margin-bottom: 4px; }
+    .sidebar-parent {
+        display: flex; align-items: center; gap: 8px;
+        padding: 10px 16px; color: var(--text-secondary);
+        font-size: 0.8em; font-weight: 700; text-transform: uppercase;
+        letter-spacing: 0.5px; cursor: pointer; user-select: none;
+        border-radius: 4px; transition: background 0.15s;
+    }
+    .sidebar-parent:hover { background: rgba(255,255,255,0.05); }
+    .sidebar-parent .arrow { font-size: 0.7em; transition: transform 0.2s; display: inline-block; }
+    .sidebar-parent.collapsed .arrow { transform: rotate(-90deg); }
+    .sidebar-children { overflow: hidden; transition: max-height 0.25s ease; }
+    .sidebar-children.collapsed { max-height: 0 !important; }
+    </style>
 </head>
 <body>
     <nav class="sidebar">
-        <div class="sidebar-brand">Maritime Dict</div>
-        <a href="/" class="nav-item {{ 'active' if active_page == 'dashboard' else '' }}">
-            <span class="nav-icon">📊</span> Dashboard
-        </a>
-        <a href="/browse" class="nav-item {{ 'active' if active_page == 'browse' else '' }}">
-            <span class="nav-icon">📖</span> Browse All
-        </a>
-        <a href="/review" class="nav-item {{ 'active' if active_page == 'review' else '' }}">
-            <span class="nav-icon">📝</span> Review Queue
-        </a>
-        <a href="/search" class="nav-item {{ 'active' if active_page == 'search' else '' }}">
-            <span class="nav-icon">🔍</span> Search
-        </a>
-        <a href="/export" class="nav-item">
-            <span class="nav-icon">📥</span> Export
-        </a>
-        <a href="/import" class="nav-item {{ 'active' if active_page == 'import' else '' }}">
-            <span class="nav-icon">📤</span> Import
-        </a>
-        <a href="/translate" class="nav-item {{ 'active' if active_page == 'translate' else '' }}">
-            <span class="nav-icon">🌐</span> Translate
-        </a>
-        <a href="/sources" class="nav-item {{ 'active' if active_page == 'sources' else '' }}">
-            <span class="nav-icon">📚</span> Glossary
-        </a>
+        <div class="sidebar-brand">Dictionary</div>
+
+        <!-- Dictionary group -->
+        <div class="sidebar-group">
+            <div class="sidebar-parent" onclick="toggleGroup(this)" data-group="dictionary">
+                <span class="arrow">&#9660;</span> Dictionary
+            </div>
+            <div class="sidebar-children" data-group="dictionary">
+                <a href="/" class="nav-item {{ 'active' if active_page == 'dashboard' else '' }}">
+                    <span class="nav-icon">📊</span> Dashboard
+                </a>
+                <a href="/browse" class="nav-item {{ 'active' if active_page == 'browse' else '' }}">
+                    <span class="nav-icon">📖</span> Browse All
+                </a>
+                <a href="/review" class="nav-item {{ 'active' if active_page == 'review' else '' }}">
+                    <span class="nav-icon">📝</span> Review Queue
+                </a>
+                <a href="/search" class="nav-item {{ 'active' if active_page == 'search' else '' }}">
+                    <span class="nav-icon">🔍</span> Search
+                </a>
+                <a href="/export" class="nav-item {{ 'active' if active_page == 'export' else '' }}">
+                    <span class="nav-icon">📥</span> Export
+                </a>
+                <a href="/import" class="nav-item {{ 'active' if active_page == 'import' else '' }}">
+                    <span class="nav-icon">📤</span> Import
+                </a>
+                <a href="/terms" class="nav-item {{ 'active' if active_page == 'terms' else '' }}">
+                    <span class="nav-icon">📊</span> Freq Terms
+                </a>
+            </div>
+        </div>
+
+        <!-- Translate group -->
+        <div class="sidebar-group">
+            <div class="sidebar-parent" onclick="toggleGroup(this)" data-group="translate">
+                <span class="arrow">&#9660;</span> Translate
+            </div>
+            <div class="sidebar-children" data-group="translate">
+                <a href="/translate" class="nav-item {{ 'active' if active_page == 'translate' else '' }}">
+                    <span class="nav-icon">🌐</span> Translate
+                </a>
+                <a href="/translate/history" class="nav-item {{ 'active' if active_page == 'translate_history' else '' }}">
+                    <span class="nav-icon">📋</span> History
+                </a>
+                <a href="/sources" class="nav-item {{ 'active' if active_page == 'sources' else '' }}">
+                    <span class="nav-icon">📚</span> Glossary
+                </a>
+            </div>
+        </div>
+
         <a href="/settings" class="nav-item {{ 'active' if active_page == 'settings' else '' }}">
             <span class="nav-icon">⚙️</span> Settings
         </a>
@@ -41,5 +81,33 @@
         {% block content %}{% endblock %}
     </main>
     <script src="/static/app.js"></script>
+    <script>
+    function toggleGroup(el) {
+        el.classList.toggle('collapsed');
+        var group = el.getAttribute('data-group');
+        var children = document.querySelector('.sidebar-children[data-group="' + group + '"]');
+        if (children) {
+            children.classList.toggle('collapsed');
+            // Persist state
+            var collapsed = JSON.parse(localStorage.getItem('sidebarCollapsed') || '{}');
+            collapsed[group] = children.classList.contains('collapsed');
+            localStorage.setItem('sidebarCollapsed', JSON.stringify(collapsed));
+        }
+    }
+    // Restore state
+    (function() {
+        var collapsed = JSON.parse(localStorage.getItem('sidebarCollapsed') || '{}');
+        Object.keys(collapsed).forEach(function(group) {
+            if (collapsed[group]) {
+                var parent = document.querySelector('.sidebar-parent[data-group="' + group + '"]');
+                var children = document.querySelector('.sidebar-children[data-group="' + group + '"]');
+                if (parent && children) {
+                    parent.classList.add('collapsed');
+                    children.classList.add('collapsed');
+                }
+            }
+        });
+    })();
+    </script>
 </body>
 </html>

@@ -69,6 +69,7 @@ async def start_translation(
     target_lang: str = Form("Simplified Chinese"),
     glossary_sources: str = Form("[]"),
     output_formats: str = Form('["original","bilingual"]'),
+    translation_font: str = Form("china-s"),
 ):
     """Start translation on a previously uploaded job."""
     conn = get_connection()
@@ -85,24 +86,21 @@ async def start_translation(
         # Update job with translation settings
         conn.execute(
             """UPDATE translation_jobs SET source_lang=?, target_lang=?,
-               glossary_sources=?, output_formats=?, status='pending', error_message=NULL,
+               glossary_sources=?, output_formats=?, translation_font=?,
+               status='pending', error_message=NULL,
                progress=0.0 WHERE id=?""",
-            (source_lang, target_lang, glossary_sources, output_formats, job_id)
+            (source_lang, target_lang, glossary_sources, output_formats, translation_font, job_id)
         )
         conn.commit()
 
         job_file = UPLOAD_DIR / str(job_id) / job["filename"]
 
-        if job["file_type"] == "pdf" and not is_small_file(job_file):
-            asyncio.create_task(
-                process_job(job_id, job_file, job["file_type"],
-                           source_lang, target_lang, glossary_list, output_list)
-            )
-            return {"job_id": job_id, "status": "processing", "progress": 0.0}
-
-        await process_job(job_id, job_file, job["file_type"],
-                         source_lang, target_lang, glossary_list, output_list)
-        return _build_response(job_id)
+        asyncio.create_task(
+            process_job(job_id, job_file, job["file_type"],
+                       source_lang, target_lang, glossary_list, output_list,
+                       translation_font)
+        )
+        return {"job_id": job_id, "status": "processing", "progress": 0.0}
     finally:
         conn.close()
 

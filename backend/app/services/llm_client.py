@@ -30,7 +30,7 @@ class LLMConfig:
     api_key: str
     base_url: str
     model: str
-    max_tokens: int = 16384
+    max_tokens: int = 32768
     temperature: float = 0.3
 
     @classmethod
@@ -112,8 +112,8 @@ def _parse_json_response(content: str) -> dict | None:
 
     try:
         return json.loads(cleaned)
-    except json.JSONDecodeError:
-        pass
+    except json.JSONDecodeError as e:
+        error_pos = e.pos
 
     # Strategy 1: close unbalanced brackets at the end
     for _ in range(3):
@@ -132,14 +132,44 @@ def _parse_json_response(content: str) -> dict | None:
         except json.JSONDecodeError:
             continue
 
-    # Strategy 2: truncate at last complete entry boundary
-    # Find last occurrence of "}, {" or "}\n{" — a complete entry followed by another
-    import re
-    boundaries = list(re.finditer(r'\}\s*,\s*\{', cleaned))
-    if boundaries:
-        # Cut after the last complete entry's closing brace
-        cut = boundaries[-1].start() + 1  # position right after "}"
-        truncated = cleaned[:cut] + "]}"
+    # Strategy 2: truncate at the JSON error position, close structure
+    truncated = cleaned[:error_pos].rstrip().rstrip(",")
+    # Count open brackets in truncated portion and close them
+    open_b = truncated.count("{") - truncated.count("}")
+    open_a = truncated.count("[") - truncated.count("]")
+    truncated = truncated + "]" * max(0, open_a) + "}" * max(0, open_b)
+    try:
+        return json.loads(truncated)
+    except json.JSONDecodeError:
+        pass
+
+    # Strategy 3: scan backward from error position for last valid "}" closing an entry
+    # Track nesting so we don't match braces inside strings
+    depth = 0
+    in_string = False
+    escape = False
+    last_entry_end = -1
+    for i, ch in enumerate(cleaned[:error_pos]):
+        if escape:
+            escape = False
+            continue
+        if ch == '\\':
+            escape = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 1:  # back to translated_blocks array level — entry just closed
+                last_entry_end = i + 1
+
+    if last_entry_end > 0:
+        truncated = cleaned[:last_entry_end].rstrip().rstrip(",") + "]}"
         try:
             return json.loads(truncated)
         except json.JSONDecodeError:

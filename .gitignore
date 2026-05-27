@@ -5,6 +5,7 @@ data/*.csv
 data/*.txt
 data/*.jsonl
 data/uploads/
+data/extractions/
 backend/data/
 
 # Python
@@ -22,3 +23,9 @@ docs/
 # IDE
 .vscode/
 .idea/
+
+# Large source materials (not needed for app to run)
+"IMO提案（2020-）/"
+
+# Large binary/import files
+"航海及海运专业词汇（19万）.doc"

@@ -8,6 +8,22 @@ data/uploads/
 data/extractions/
 backend/data/
 
+# Generated exports and local translation artifacts
+/dictionary_*.csv
+/*terms*.csv
+/exports/
+/output/
+tmp/
+build-pyinstaller/
+.claude/
+*_original.pdf
+*_original.docx
+translated.*
+bilingual.*
+_tmp_translated.*
+*-zh.pdf
+*-dual.pdf
+
 # Python
 __pycache__/
 *.pyc

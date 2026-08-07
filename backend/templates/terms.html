@@ -43,13 +43,14 @@
             <table class="data-table" id="results-table">
                 <thead>
                     <tr>
-                        <th>#</th>
+                        <th style="width:4%">#</th>
                         <th>English Term</th>
                         <th>Translation</th>
                         <th>Freq</th>
                         <th>Docs</th>
                         <th>Score</th>
                         <th>Type</th>
+                        <th>Context</th>
                     </tr>
                 </thead>
                 <tbody id="results-tbody"></tbody>
@@ -186,13 +187,15 @@
             data.terms.forEach(function(t, i) {
                 var tr = document.createElement('tr');
                 var typeBadge = t.is_acronym ? '<span class="badge badge-acronym">ACRO</span>' : (t.word_count >= 2 ? '<span class="badge badge-compound">2-gram</span>' : '<span class="badge badge-word">word</span>');
+                var ctx = (t.sample_contexts && t.sample_contexts.length > 0) ? escHtml(t.sample_contexts[0]) : '';
                 tr.innerHTML = '<td style="color:var(--text-secondary)">' + (i+1) + '</td>' +
                     '<td class="term-en">' + escHtml(t.term) + '</td>' +
                     '<td class="term-zh">' + escHtml(t.translation || '') + '</td>' +
                     '<td style="text-align:center;font-weight:600">' + t.frequency + '</td>' +
                     '<td style="text-align:center;color:var(--text-secondary)">' + t.doc_count + '</td>' +
                     '<td style="text-align:center;color:var(--text-secondary)">' + (t.score != null ? Number(t.score).toFixed(1) : '-') + '</td>' +
-                    '<td style="text-align:center">' + typeBadge + '</td>';
+                    '<td style="text-align:center">' + typeBadge + '</td>' +
+                    '<td style="font-size:0.8em;color:var(--text-secondary)" title="' + escHtml((t.sample_contexts || []).join(' | ')) + '">' + ctx + '</td>';
                 tbody.appendChild(tr);
             });
             document.getElementById('results-stats').textContent = data.terms.length + ' unique terms extracted';

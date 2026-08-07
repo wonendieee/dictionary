@@ -222,6 +222,19 @@
         loadHistory();
     }
 
+    function truncateFilename(name) {
+        // Keep doc-ID portion: e.g. "ALCOM-ES-1-Rev.1" from long IMO filenames
+        var base = name.replace(/\.(pdf|docx)$/i, '');
+        if (base.length <= 30) return base;
+        // Try to extract a sensible short ID from the front
+        var parts = base.split(/[\s\-]+/);
+        if (parts.length >= 2) {
+            var short = parts[0] + ' ' + parts[1];
+            if (short.length <= 30) return short;
+        }
+        return base.substring(0, 28) + '..';
+    }
+
     function escHtml(str) {
         var div = document.createElement('div');
         div.textContent = str;
@@ -240,10 +253,18 @@
             '<th>Job #</th><th>Files</th><th>Terms</th><th>Status</th><th>Date</th><th>View</th></tr></thead><tbody>';
         data.jobs.forEach(function(j) {
             var files = JSON.parse(j.file_list || '[]');
-            var fileNames = files.map(function(f) { return f.filename; }).join(', ');
+            var previewNames;
+            if (files.length <= 2) {
+                previewNames = files.map(function(f) { return truncateFilename(f.filename); }).join(', ');
+            } else {
+                previewNames = files.slice(0, 2).map(function(f) { return truncateFilename(f.filename); }).join(', ')
+                    + ' +' + (files.length - 2) + ' more';
+            }
+            var titleText = files.map(function(f) { return f.filename; }).join('\n');
             html += '<tr>' +
                 '<td>' + j.id + '</td>' +
-                '<td style="font-size:0.85em">' + escHtml(fileNames) + ' (' + j.total_files + ')</td>' +
+                '<td style="font-size:0.85em;max-width:320px" title="' + escHtml(titleText) + '">' +
+                    escHtml(previewNames) + ' <span class="file-count">(' + j.total_files + ' files)</span></td>' +
                 '<td style="text-align:center">' + (j.total_terms || '-') + '</td>' +
                 '<td><span class="badge badge-' + j.status + '">' + j.status + '</span></td>' +
                 '<td style="font-size:0.82em;color:var(--text-secondary)">' + (j.created_at || '') + '</td>' +
@@ -308,6 +329,7 @@
 
 .error { color: #c62828; font-weight: 500; }
 
+.file-count { color: var(--text-secondary); font-size: 0.85em; white-space: nowrap; }
 .badge-acronym { background: #e8eaf6; color: #283593; }
 .badge-compound { background: #e8f5e9; color: #2e7d32; }
 .badge-word { background: #fff3e0; color: #e65100; }

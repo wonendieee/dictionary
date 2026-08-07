@@ -4,11 +4,11 @@
 <div class="translate-layout">
     <div class="translate-left">
         <div class="upload-zone" id="upload-zone">
-            <input type="file" id="file-input" accept=".pdf,.docx" hidden>
+            <input type="file" id="file-input" accept=".pdf,.docx,.txt,.md,.csv" hidden>
             <div class="upload-prompt">
                 <span class="upload-icon">&#128196;</span>
                 <p>Drag file here or <span class="link" onclick="document.getElementById('file-input').click()">click to upload</span></p>
-                <p class="upload-hint">PDF, DOCX &mdash; max 100MB</p>
+                <p class="upload-hint">PDF, DOCX, TXT, MD, CSV &mdash; max 100MB</p>
             </div>
             <div class="upload-filename" id="filename-display" style="display:none"></div>
         </div>
@@ -29,7 +29,7 @@
 
             <div class="option-group">
                 <label>Output Formats</label>
-                <label class="checkbox-label"><input type="checkbox" id="fmt-original" checked> Original Layout Translation</label>
+                <label class="checkbox-label"><input type="checkbox" id="fmt-original" checked> Translated Original Layout</label>
                 <label class="checkbox-label"><input type="checkbox" id="fmt-bilingual" checked> Bilingual Side-by-Side</label>
             </div>
 

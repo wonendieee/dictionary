@@ -7,6 +7,7 @@ class TextBlock:
     text: str
     page: int = 0
     block_type: str = "paragraph"
+    bbox: tuple[float, float, float, float] | None = None
 
 
 @dataclass

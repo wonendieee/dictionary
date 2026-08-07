@@ -65,5 +65,6 @@ class LLMConfigModel(BaseModel):
     provider: str
     model: str
     base_url: str
+    api_key: Optional[str] = None
     temperature: float = 0.3
     max_tokens: int = 4096

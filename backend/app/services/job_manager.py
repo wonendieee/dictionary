@@ -1,24 +1,21 @@
 import json
-import asyncio
 import logging
-import re
-import shutil
 from pathlib import Path
 
-import httpx
-
 from app.database import (
-    get_connection, create_job, get_job, update_job_status, update_job_outputs,
+    complete_translation_job, get_connection, create_job, get_job,
+    update_job_status, update_job_outputs, update_job_progress,
     save_term_matches, delete_job,
 )
-from app.services.llm_client import LLMConfig, translate_blocks, review_translation_blocks
+from app.services.block_translation import translate_units
+from app.services.llm_client import LLMConfig
 from app.services.term_matcher import load_glossary, build_glossary_matcher, find_matches
-from app.services.chunker import chunk_blocks, estimate_tokens, TextBlock
+from app.services.chunker import TextBlock
 from app.services.docx_parser import parse_docx, get_docx_page_count
 from app.services.docx_rebuilder import build_translated_docx, build_bilingual_docx
 from app.services.pdf_parser import NON_TRANSLATABLE_BLOCK_TYPES, parse_pdf, is_small_file
 from app.services.pdf_rebuilder import build_translated_pdf, build_bilingual_pdf
-from app.services.pdfmath_adapter import translate_pdf_with_pdfmath
+from app.services.pdf_translation_pipeline import run_pdf_translation_pipeline
 from app.services.text_parser import parse_text, build_translated_text
 
 logger = logging.getLogger(__name__)
@@ -28,10 +25,6 @@ from app.paths import get_project_root
 UPLOAD_DIR = get_project_root() / "data" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_UNIT_CHARS = 6000
-MAX_CHUNK_TOKENS = 2000
-EMPTY_PLACEHOLDER_RE = re.compile(r"^[\s()（）]*empty[\s()（）]*$", re.IGNORECASE)
-PAREN_ONLY_RE = re.compile(r"^[\s()（）]+$")
-CHINESE_EMPTY_PLACEHOLDERS = {"空", "(空)", "（空）"}
 
 
 def _append_log(conn, job_id: int, msg: str):
@@ -110,7 +103,18 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
     try:
         _append_log(conn, job_id, "Starting translation pipeline")
 
-        update_job_status(conn, job_id, "parsing", progress=0.1)
+        if file_type == "pdf":
+            update_job_progress(
+                conn,
+                job_id,
+                status="parsing",
+                stage="parsing",
+                current=0,
+                total=3,
+                message="Parsing document",
+            )
+        else:
+            update_job_status(conn, job_id, "parsing", progress=0.1)
         if file_type == "pdf":
             blocks, formulas, images = parse_pdf(file_path)
         elif file_type == "txt":
@@ -120,10 +124,31 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
             blocks = parse_docx(file_path)
             formulas, images = [], []
         _append_log(conn, job_id, f"Parsed {len(blocks)} blocks")
+        if file_type == "pdf":
+            update_job_progress(
+                conn,
+                job_id,
+                status="parsing",
+                stage="parsing",
+                current=1,
+                total=3,
+                message=f"Parsed {len(blocks)} blocks",
+            )
 
-        update_job_status(conn, job_id, "translating", progress=0.2)
+        if file_type != "pdf":
+            update_job_status(conn, job_id, "translating", progress=0.2)
         high_conf, low_conf = load_glossary(glossary_sources)
         _append_log(conn, job_id, f"Loaded glossary: {len(high_conf)} high-confidence + {len(low_conf)} low-confidence terms")
+        if file_type == "pdf":
+            update_job_progress(
+                conn,
+                job_id,
+                status="parsing",
+                stage="parsing",
+                current=2,
+                total=3,
+                message="Glossary loaded",
+            )
 
         matcher = build_glossary_matcher(high_conf)
         units = []
@@ -139,38 +164,22 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
                 unit_matches[str(unit["id"])] = matches
                 all_matches.extend(matches)
         _append_log(conn, job_id, f"Term matching: {len(all_matches)} exact matches")
+        if file_type == "pdf":
+            update_job_progress(
+                conn,
+                job_id,
+                status="translating",
+                stage="parsing",
+                current=3,
+                total=3,
+                message=f"Matched {len(all_matches)} glossary terms",
+            )
 
         config = LLMConfig.from_env()
         _append_log(conn, job_id, f"LLM: {config.provider}/{config.model}")
 
         if file_type == "pdf":
             _append_log(conn, job_id, "Using PDFMathTranslate layout-preserving PDF engine")
-            update_job_status(conn, job_id, "translating", progress=0.35)
-            mono_pdf, dual_pdf = await asyncio.to_thread(
-                translate_pdf_with_pdfmath,
-                file_path,
-                UPLOAD_DIR / str(job_id),
-                source_lang,
-                target_lang,
-                config,
-                [
-                    {"term": m.term, "translation": m.translation}
-                    for m in all_matches
-                ],
-            )
-
-            job_dir = UPLOAD_DIR / str(job_id)
-            original_output = None
-            bilingual_output = None
-            if "original" in output_formats:
-                original_output = str(job_dir / "translated.pdf")
-                if Path(original_output).resolve() != mono_pdf.resolve():
-                    shutil.copyfile(mono_pdf, original_output)
-            if "bilingual" in output_formats:
-                bilingual_output = str(job_dir / "bilingual.pdf")
-                if Path(bilingual_output).resolve() != dual_pdf.resolve():
-                    shutil.copyfile(dual_pdf, bilingual_output)
-
             parsed_json = json.dumps(
                 [
                     {"id": b.id, "text": b.text, "page": b.page, "type": b.block_type, "bbox": b.bbox}
@@ -188,97 +197,97 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
                  "match_type": m.match_type, "count": m.count}
                 for m in all_matches
             ])
-            update_job_outputs(
-                conn, job_id, original_output, bilingual_output,
-                parsed_json, term_map_json, len(all_matches),
-                sum(estimate_tokens(b.text) for b in blocks) * 2,
-                json.dumps([{
-                    "source_term": "PDFMathTranslate",
-                    "glossary_translation": "",
-                    "final_translation": "",
-                    "sentence": "",
-                    "reason": "PDF 文件使用 PDFMathTranslate/pdf2zh 版式保留引擎生成；该引擎不返回逐句术语替换审校日志。",
-                }], ensure_ascii=False),
+
+            def persist_pdf_progress(
+                stage: str,
+                current: int,
+                total: int,
+                message: str,
+                fallback_used: bool,
+            ):
+                progress_conn = get_connection()
+                try:
+                    update_job_progress(
+                        progress_conn,
+                        job_id,
+                        status="translating",
+                        stage=stage,
+                        current=current,
+                        total=total,
+                        message=message,
+                        fallback_used=fallback_used,
+                        allow_retry_update=fallback_used,
+                    )
+                    _append_log(progress_conn, job_id, message)
+                finally:
+                    progress_conn.close()
+
+            pdf_result = await run_pdf_translation_pipeline(
+                file_path,
+                UPLOAD_DIR / str(job_id),
+                blocks,
+                formulas,
+                units,
+                unit_matches,
+                low_conf,
+                config,
+                source_lang,
+                target_lang,
+                output_formats,
+                translation_font,
+                persist_pdf_progress,
             )
-            update_job_status(conn, job_id, "completed", progress=1.0)
+            complete_translation_job(
+                conn,
+                job_id,
+                original_path=(
+                    str(pdf_result.original_output)
+                    if pdf_result.original_output
+                    else None
+                ),
+                bilingual_path=(
+                    str(pdf_result.bilingual_output)
+                    if pdf_result.bilingual_output
+                    else None
+                ),
+                parsed_text=parsed_json,
+                term_map_used=term_map_json,
+                terms_matched=len(all_matches),
+                tokens_used=pdf_result.token_count,
+                quality_notes=json.dumps(
+                    pdf_result.quality_notes, ensure_ascii=False
+                ),
+                validation_result=pdf_result.validation.to_json(),
+                fallback_used=pdf_result.fallback_used,
+            )
             _append_log(conn, job_id, "Done!")
             return
 
-        chunk_blocks_for_llm = [
-            TextBlock(id=u["id"], text=u["text"], page=u.get("page", 0), block_type=u.get("block_type", "paragraph"))
-            for u in units
-        ]
-        chunks = chunk_blocks(chunk_blocks_for_llm, max_tokens=MAX_CHUNK_TOKENS)
-        _append_log(conn, job_id, f"Split into {len(chunks)} chunks for LLM translation")
-
-        total_tokens = 0
-        concurrency = 5 if len(chunks) > 1 else 1
-        semaphore = asyncio.Semaphore(concurrency)
-
-        async with httpx.AsyncClient() as client:
-            async def translate_chunk(chunk):
-                by_id = {str(u["id"]): u for u in units}
-                result = await translate_blocks(
-                    client, config,
-                    [
-                        {
-                            "id": b.id,
-                            "text": b.text,
-                            "required_glossary": by_id.get(str(b.id), {}).get("required_glossary", []),
-                        }
-                        for b in chunk.blocks
-                    ],
-                    low_conf, source_lang, target_lang,
-                    semaphore,
-                )
-                return result
-
-            tasks = [translate_chunk(c) for c in chunks]
-            all_results = []
-            batch_size = concurrency
-            for i in range(0, len(tasks), batch_size):
-                batch = tasks[i:i + batch_size]
-                batch_results = await asyncio.gather(*batch)
-                all_results.extend(batch_results)
-                progress = 0.2 + 0.6 * min(i + batch_size, len(tasks)) / len(tasks)
-                update_job_status(conn, job_id, "translating", progress=progress)
-                done = min(i + batch_size, len(tasks))
-                _append_log(conn, job_id, f"Translated chunk {done}/{len(tasks)}")
-
-        translated_units: dict[str, str] = {}
-        for chunk_results in all_results:
-            for item in chunk_results:
-                if "id" not in item:
-                    continue
-                translated_units[str(item["id"])] = item.get("text", "")
-
-        expected_ids = {str(u["id"]) for u in units}
-        missing_ids = expected_ids - set(translated_units)
-        failed_ids = {
-            uid for uid, text in translated_units.items()
-            if isinstance(text, str) and text.strip().startswith("?translation failed")
-        }
-        if missing_ids or failed_ids:
-            raise RuntimeError(
-                f"LLM translation incomplete: {len(missing_ids)} missing blocks, "
-                f"{len(failed_ids)} failed blocks"
+        def report_block_progress(current: int, total: int):
+            update_job_progress(
+                conn,
+                job_id,
+                status="translating",
+                stage="fallback_translation",
+                current=current,
+                total=total,
+                message=f"Translated block chunk {current}/{total}",
             )
+            _append_log(conn, job_id, f"Translated chunk {current}/{total}")
 
-        total_tokens = sum(estimate_tokens(u["text"]) for u in units) * 2
+        block_result = await translate_units(
+            units,
+            unit_matches,
+            low_conf,
+            config,
+            source_lang,
+            target_lang,
+            report_block_progress,
+        )
+        translated = block_result.translated
+        quality_notes = block_result.quality_notes
+        total_tokens = block_result.token_count
         _append_log(conn, job_id, f"Translation complete, ~{total_tokens} tokens used")
-
-        update_job_status(conn, job_id, "translating", progress=0.82)
-        _append_log(conn, job_id, "Reviewing semantic fluency and glossary fit...")
-        async with httpx.AsyncClient() as review_client:
-            reviewed_units, quality_notes = await _review_units(
-                units, translated_units, unit_matches, review_client, config,
-                source_lang, target_lang, semaphore
-            )
-        translated = _merge_reviewed_units(units, reviewed_units)
-        translated = {
-            block_id: _strip_empty_placeholder_text(text)
-            for block_id, text in translated.items()
-        }
         _append_log(conn, job_id, f"Quality review complete: {len(quality_notes)} glossary notes")
 
         update_job_status(conn, job_id, "assembling", progress=0.85)
@@ -338,7 +347,7 @@ async def process_job(job_id: int, file_path: Path, file_type: str,
     except Exception as e:
         logger.exception(f"Job {job_id} failed")
         _append_log(conn, job_id, f"ERROR: {e}")
-        update_job_status(conn, job_id, "failed", progress=0.0, error=str(e))
+        update_job_status(conn, job_id, "failed", error=str(e))
     finally:
         conn.close()
 
@@ -405,123 +414,6 @@ def _matches_to_glossary(matches: list) -> list[dict]:
             "translation": match.translation,
         })
     return items
-
-
-async def _review_units(
-    units: list[dict],
-    translated_units: dict[str, str],
-    unit_matches: dict[str, list],
-    client: httpx.AsyncClient,
-    config: LLMConfig,
-    source_lang: str,
-    target_lang: str,
-    semaphore: asyncio.Semaphore,
-) -> tuple[dict[str, str], list[dict]]:
-    review_inputs = []
-    for unit in units:
-        unit_id = str(unit["id"])
-        review_inputs.append({
-            "id": unit_id,
-            "source": unit["text"],
-            "translation": translated_units[unit_id],
-            "required_glossary": unit.get("required_glossary", []),
-        })
-
-    review_blocks = [
-        TextBlock(id=item["id"], text=item["source"], page=0, block_type="paragraph")
-        for item in review_inputs
-    ]
-    chunks = chunk_blocks(review_blocks, max_tokens=MAX_CHUNK_TOKENS)
-    by_id = {str(item["id"]): item for item in review_inputs}
-
-    reviewed_units: dict[str, str] = {}
-    quality_notes: list[dict] = []
-    for chunk in chunks:
-        payload = [by_id[str(block.id)] for block in chunk.blocks]
-        results = await review_translation_blocks(
-            client, config, payload, source_lang, target_lang, semaphore
-        )
-        for result in results:
-            if "id" not in result:
-                continue
-            unit_id = str(result["id"])
-            reviewed_units[unit_id] = result.get("text", translated_units.get(unit_id, ""))
-            for note in result.get("notes") or []:
-                if not isinstance(note, dict):
-                    continue
-                note["unit_id"] = unit_id
-                note["block_id"] = by_id.get(unit_id, {}).get("id", unit_id).split(":", 1)[0]
-                quality_notes.append(note)
-
-    for unit in units:
-        unit_id = str(unit["id"])
-        reviewed_units.setdefault(unit_id, translated_units[unit_id])
-        _append_missing_glossary_notes(
-            unit_id, reviewed_units[unit_id], unit_matches.get(unit_id, []), quality_notes
-        )
-
-    return reviewed_units, quality_notes
-
-
-def _append_missing_glossary_notes(
-    unit_id: str,
-    text: str,
-    matches: list,
-    quality_notes: list[dict],
-):
-    noted_terms = {
-        (str(note.get("unit_id")), str(note.get("source_term", "")).lower())
-        for note in quality_notes
-    }
-    for match in matches:
-        if match.translation and match.translation in text:
-            continue
-        key = (unit_id, match.term.lower())
-        if key in noted_terms:
-            continue
-        quality_notes.append({
-            "unit_id": unit_id,
-            "block_id": unit_id.split(":", 1)[0],
-            "source_term": match.term,
-            "glossary_translation": match.translation,
-            "final_translation": "",
-            "sentence": _shorten(text, 180),
-            "reason": "译文未直接包含词汇表译法；请人工复核是否为上下文审校替换。",
-        })
-
-
-def _merge_reviewed_units(units: list[dict], reviewed_units: dict[str, str]) -> dict[int, str]:
-    grouped: dict[int, list[tuple[int, str]]] = {}
-    for unit in units:
-        parent_id = int(unit["parent_id"])
-        grouped.setdefault(parent_id, []).append((
-            int(unit["part"]),
-            reviewed_units.get(str(unit["id"]), ""),
-        ))
-    return {
-        parent_id: "".join(text for _, text in sorted(parts))
-        for parent_id, parts in grouped.items()
-    }
-
-
-def _shorten(text: str, max_len: int) -> str:
-    compact = " ".join((text or "").split())
-    if len(compact) <= max_len:
-        return compact
-    return compact[:max_len - 3] + "..."
-
-
-def _strip_empty_placeholder_text(text: str) -> str:
-    compact = "".join((text or "").split())
-    if not compact:
-        return text
-    if EMPTY_PLACEHOLDER_RE.match(compact):
-        return ""
-    if compact in CHINESE_EMPTY_PLACEHOLDERS:
-        return ""
-    if PAREN_ONLY_RE.match(compact):
-        return ""
-    return text
 
 
 def create_job_from_upload(filepath: str, original_filename: str, file_type: str,

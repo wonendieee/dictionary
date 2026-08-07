@@ -11,6 +11,7 @@ MATH_FONT_PATTERN = re.compile(
 
 NON_TRANSLATABLE_BLOCK_TYPES = {"formula", "header_footer"}
 BODY_LEFT_MARGIN = 70.0
+MAX_SAME_LINE_GAP = 36.0
 
 
 @dataclass
@@ -186,7 +187,9 @@ def _same_visual_line(left: _Line, right: _Line) -> bool:
         return False
     if abs(left.y1 - right.y1) > 3.5:
         return False
-    return right.x0 >= left.x0
+    if right.x0 < left.x0:
+        return False
+    return right.x0 - left.x1 <= MAX_SAME_LINE_GAP
 
 
 def _merge_lines(left: _Line, right: _Line) -> _Line:
@@ -253,13 +256,13 @@ def _is_header_footer_line(page: fitz.Page, line: _Line) -> bool:
 
 
 def _looks_like_cover_metadata(text: str) -> bool:
-    return bool(
-        re.search(
-            r"\b(ALBERT EMBANKMENT|LONDON SE1|Telephone:|Fax:|MSC\.1/Circ|June \d{4}|\bE\b)",
-            text,
-            re.IGNORECASE,
-        )
+    strong = re.search(
+        r"\b(ALBERT EMBANKMENT|MSC\.1/Circ|June \d{4})\b", text, re.IGNORECASE
     )
+    contact_hits = re.findall(
+        r"\b(Telephone:|Fax:|LONDON SE1)\b", text, re.IGNORECASE
+    )
+    return bool(strong or len(contact_hits) >= 2)
 
 
 def _looks_like_document_path(text: str) -> bool:

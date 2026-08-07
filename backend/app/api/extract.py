@@ -33,7 +33,9 @@ router = APIRouter(prefix="/extract", tags=["extract"])
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
 MAGIC_BYTES = {b"%PDF": "pdf", b"PK\x03\x04": "docx"}
 MAX_FILE_SIZE = 100 * 1024 * 1024
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data" / "extractions"
+from app.paths import get_project_root
+
+UPLOAD_DIR = get_project_root() / "data" / "extractions"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 

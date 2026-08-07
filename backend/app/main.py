@@ -4,6 +4,7 @@ Simple FastAPI + Jinja2 templates (upgradeable to React later).
 """
 import csv
 import math
+import sqlite3
 import asyncio
 from pathlib import Path
 from urllib.parse import quote
@@ -13,11 +14,12 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader
 
+from .paths import get_project_root
 from .database import (
     get_connection, get_stats, get_pending_terms, get_all_terms,
     get_term_detail, approve_term, reject_term, update_term,
     search_terms, get_letters_distribution,
-    run_migrations, seed_sources,
+    run_migrations, seed_sources, seed_required_imo_terms,
     get_jobs_with_term_stats, get_job_term_frequencies,
 )
 
@@ -30,6 +32,7 @@ async def startup():
     try:
         run_migrations(conn)
         seed_sources(conn)
+        seed_required_imo_terms(conn)
     finally:
         conn.close()
     asyncio.create_task(_cleanup_loop())
@@ -46,7 +49,7 @@ async def _cleanup_loop():
             pass
 
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = get_project_root() / "backend"
 jinja_env = Environment(loader=FileSystemLoader(str(BASE_DIR / "templates")))
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
@@ -731,7 +734,7 @@ async def export_download_db(request: Request):
     """Download the full merged_dictionary.db file for migration/sync."""
     from fastapi.responses import FileResponse
 
-    db_path = Path(__file__).resolve().parent.parent.parent / "data" / "merged_dictionary.db"
+    db_path = get_project_root() / "data" / "merged_dictionary.db"
     if not db_path.exists():
         raise HTTPException(status_code=404, detail="Database file not found")
 
@@ -1111,5 +1114,10 @@ async def settings_page(request: Request):
 
 
 if __name__ == "__main__":
+    import sys
     import uvicorn
+    if sys.platform.startswith("win"):
+        policy_cls = getattr(asyncio, "WindowsSelectorEventLoopPolicy", None)
+        if policy_cls is not None:
+            asyncio.set_event_loop_policy(policy_cls())
     uvicorn.run(app, host="0.0.0.0", port=8765, reload=True)

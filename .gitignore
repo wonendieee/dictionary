@@ -39,9 +39,11 @@ docs/
 # IDE
 .vscode/
 .idea/
+.worktrees/
+.pdf2zh-runtime/
 
 # Large source materials (not needed for app to run)
-"IMO提案（2020-）/"
+/IMO提案（2020-）/
 
 # Large binary/import files
 "航海及海运专业词汇（19万）.doc"

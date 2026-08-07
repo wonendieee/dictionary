@@ -1,27 +1,97 @@
 import os
-import json
 import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Optional
+
 import httpx
 from dotenv import load_dotenv
+
+from app.services.translation_harness import (
+    build_review_messages,
+    build_review_repair_messages,
+    build_translation_messages,
+    build_translation_repair_messages,
+    default_review_blocks,
+    default_translation_blocks,
+    parse_json_response as _harness_parse_json_response,
+    parse_review_response,
+    parse_translation_response,
+)
 
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-DOC_TRANSLATION_SYSTEM_PROMPT = """You are a professional maritime/navigation translator for IMO documents.
-Translate the following text from {source_lang} to {target_lang}.
+LLM_PROVIDER_ALIASES = {
+    "zhipu": "glm",
+    "zhipuai": "glm",
+}
 
-{glossary_section}
+LLM_PROVIDER_SETTINGS = {
+    "openai": (
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+        "https://api.openai.com/v1",
+        "gpt-4o-mini",
+    ),
+    "anthropic": (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "https://api.anthropic.com",
+        "claude-sonnet-4-6",
+    ),
+    "deepseek": (
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_BASE_URL",
+        "DEEPSEEK_MODEL",
+        "https://api.deepseek.com",
+        "deepseek-v4-flash",
+    ),
+    "glm": (
+        "GLM_API_KEY",
+        "GLM_BASE_URL",
+        "GLM_MODEL",
+        "https://open.bigmodel.cn/api/paas/v4",
+        "glm-5.2",
+    ),
+    "ollama": (
+        "",
+        "OLLAMA_BASE_URL",
+        "OLLAMA_MODEL",
+        "http://localhost:11434",
+        "qwen2.5:7b",
+    ),
+}
 
-Rules:
-1. Glossary terms above MUST use the specified translations where applicable.
-2. Preserve all format markers exactly: ##HEADING##, **bold text**, |TABLE_CELL|
-3. For terms not in the glossary, use standard maritime/navigation industry terminology.
-4. If truly uncertain about a term, keep the original and mark [?term?].
-5. Output ONLY valid JSON: {{"translated_blocks": [{{"id": 0, "text": "..."}}, ...]}}
-6. Maintain the original tone and register (formal technical document)."""
+LLM_MODEL_ALIASES = {
+    "deepseek": {
+        "deepseek-chat": "deepseek-v4-flash",
+        "deepseek-reasoner": "deepseek-v4-pro",
+    },
+}
+
+
+def normalize_provider(provider: str | None) -> str:
+    provider = (provider or "deepseek").strip().lower()
+    return LLM_PROVIDER_ALIASES.get(provider, provider)
+
+
+def normalize_model(provider: str, model: str | None) -> str | None:
+    if not model:
+        return model
+    model = model.strip()
+    return LLM_MODEL_ALIASES.get(provider, {}).get(model, model)
+
+
+def normalize_base_url(provider: str, base_url: str | None) -> str | None:
+    if not base_url:
+        return base_url
+    base_url = base_url.strip().rstrip("/")
+    if provider == "deepseek" and base_url == "https://api.deepseek.com/v1":
+        return "https://api.deepseek.com"
+    return base_url
 
 
 @dataclass
@@ -35,17 +105,15 @@ class LLMConfig:
 
     @classmethod
     def from_env(cls):
-        provider = os.getenv("LLM_PROVIDER", "deepseek").lower()
-        providers = {
-            "openai": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "https://api.openai.com/v1", "gpt-4o-mini"),
-            "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "https://api.anthropic.com", "claude-sonnet-4-6"),
-            "deepseek": ("DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL", "https://api.deepseek.com/v1", "deepseek-chat"),
-            "ollama": ("", "OLLAMA_BASE_URL", "OLLAMA_MODEL", "http://localhost:11434", "qwen2.5:7b"),
-        }
-        key_env, url_env, model_env, default_url, default_model = providers.get(provider, providers["deepseek"])
-        api_key = os.getenv(key_env, "ollama") if key_env else "ollama"
-        base_url = os.getenv(url_env, default_url)
-        model = os.getenv(model_env, default_model)
+        provider = normalize_provider(os.getenv("LLM_PROVIDER", "deepseek"))
+        if provider not in LLM_PROVIDER_SETTINGS:
+            logger.warning("Unknown LLM provider '%s', falling back to deepseek", provider)
+            provider = "deepseek"
+
+        key_env, url_env, model_env, default_url, default_model = LLM_PROVIDER_SETTINGS[provider]
+        api_key = os.getenv(key_env, "") if key_env else "ollama"
+        base_url = normalize_base_url(provider, os.getenv(url_env) or default_url) or default_url
+        model = normalize_model(provider, os.getenv(model_env) or default_model) or default_model
         return cls(provider=provider, api_key=api_key, base_url=base_url, model=model)
 
 
@@ -58,173 +126,212 @@ async def translate_blocks(
     target_lang: str = "Simplified Chinese",
     semaphore: Optional[asyncio.Semaphore] = None,
 ) -> list[dict]:
-    """Translate text blocks using LLM. Returns blocks with 'translated' field."""
-    glossary_text = ""
-    if glossary:
-        items = ['  "{}": "{}"'.format(g["english_term"], g["chinese_translations"]) for g in glossary[:200]]
-        glossary_text = "Glossary (reference):\n" + "\n".join(items)
-
-    system_prompt = DOC_TRANSLATION_SYSTEM_PROMPT.format(
-        source_lang=source_lang, target_lang=target_lang, glossary_section=glossary_text
+    """Translate text blocks using the translation harness."""
+    system_prompt, user_msg = build_translation_messages(
+        blocks, glossary, source_lang, target_lang
     )
-
-    blocks_json = json.dumps([{"id": b["id"], "text": b["text"]} for b in blocks], ensure_ascii=False)
-    user_msg = f"Translate these blocks:\n{blocks_json}"
-
     if semaphore:
         async with semaphore:
-            return await _call_llm(client, config, system_prompt, user_msg, len(blocks))
-    return await _call_llm(client, config, system_prompt, user_msg, len(blocks))
+            return await _call_translation_harness(client, config, system_prompt, user_msg, blocks)
+    return await _call_translation_harness(client, config, system_prompt, user_msg, blocks)
 
 
-async def _call_llm(client: httpx.AsyncClient, config: LLMConfig,
-                    system_prompt: str, user_msg: str, block_count: int,
-                    max_retries: int = 3) -> list[dict]:
-    """Make API call with retry logic."""
-    default_blocks = [{"id": i, "text": "?translation failed"} for i in range(block_count)]
+async def review_translation_blocks(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    blocks: list[dict],
+    source_lang: str = "English",
+    target_lang: str = "Simplified Chinese",
+    semaphore: Optional[asyncio.Semaphore] = None,
+) -> list[dict]:
+    """Review translated blocks using the translation harness."""
+    system_prompt, user_msg = build_review_messages(blocks, source_lang, target_lang)
+    if semaphore:
+        async with semaphore:
+            return await _call_review_harness(client, config, system_prompt, user_msg, blocks)
+    return await _call_review_harness(client, config, system_prompt, user_msg, blocks)
+
+
+async def _call_translation_harness(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    system_prompt: str,
+    user_msg: str,
+    blocks: list[dict],
+    max_retries: int = 3,
+) -> list[dict]:
+    default_blocks = default_translation_blocks(blocks)
 
     for attempt in range(max_retries):
         try:
-            if config.provider == "anthropic":
-                result = await _call_anthropic(client, config, system_prompt, user_msg)
-            else:
-                result = await _call_openai_compatible(client, config, system_prompt, user_msg)
-            if result:
-                return result
+            raw = await _call_model_raw(client, config, system_prompt, user_msg)
+            if not raw:
+                continue
+
+            parsed = parse_translation_response(raw, blocks)
+            if parsed.issues:
+                logger.warning("Translation harness issues: %s", "; ".join(parsed.issues[:5]))
+                repaired = await _repair_translation(client, config, blocks, raw, parsed.issues)
+                if repaired and repaired.is_complete:
+                    if repaired.issues:
+                        logger.warning(
+                            "Translation repair returned with remaining warnings: %s",
+                            "; ".join(repaired.issues[:5]),
+                        )
+                    return repaired.blocks
+                if parsed.is_complete:
+                    return parsed.blocks
+
+            if parsed.is_complete:
+                return parsed.blocks
         except Exception as e:
-            logger.warning(f"LLM call attempt {attempt+1} failed: {e}")
+            logger.warning("LLM call attempt %s failed: %s", attempt + 1, e)
             if attempt < max_retries - 1:
                 await asyncio.sleep(2 ** attempt)
+
     return default_blocks
 
 
+async def _call_review_harness(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    system_prompt: str,
+    user_msg: str,
+    blocks: list[dict],
+    max_retries: int = 2,
+) -> list[dict]:
+    default_blocks = default_review_blocks(blocks)
+
+    for attempt in range(max_retries):
+        try:
+            raw = await _call_model_raw(client, config, system_prompt, user_msg)
+            if not raw:
+                continue
+
+            parsed = parse_review_response(raw, blocks)
+            if parsed.issues:
+                logger.warning("Review harness issues: %s", "; ".join(parsed.issues[:5]))
+                repaired = await _repair_review(client, config, blocks, raw, parsed.issues)
+                if repaired and repaired.is_complete:
+                    return repaired.blocks
+
+            if parsed.is_complete:
+                return parsed.blocks
+        except Exception as e:
+            logger.warning("LLM review attempt %s failed: %s", attempt + 1, e)
+            if attempt < max_retries - 1:
+                await asyncio.sleep(2 ** attempt)
+
+    return default_blocks
+
+
+async def _call_model_raw(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    system_prompt: str,
+    user_msg: str,
+) -> str | None:
+    if config.provider == "anthropic":
+        return await _call_anthropic_raw(client, config, system_prompt, user_msg)
+    return await _call_openai_compatible_raw(client, config, system_prompt, user_msg)
+
+
+async def _repair_translation(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    blocks: list[dict],
+    raw_response: str,
+    issues: list[str],
+):
+    system_prompt, user_msg = build_translation_repair_messages(blocks, raw_response, issues)
+    repaired_raw = await _call_model_raw(client, config, system_prompt, user_msg)
+    if not repaired_raw:
+        return None
+    return parse_translation_response(repaired_raw, blocks)
+
+
+async def _repair_review(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    blocks: list[dict],
+    raw_response: str,
+    issues: list[str],
+):
+    system_prompt, user_msg = build_review_repair_messages(blocks, raw_response, issues)
+    repaired_raw = await _call_model_raw(client, config, system_prompt, user_msg)
+    if not repaired_raw:
+        return None
+    return parse_review_response(repaired_raw, blocks)
+
+
 def _parse_json_response(content: str) -> dict | None:
-    """Parse LLM JSON response, with recovery for truncation."""
-    cleaned = content.strip()
-    # Remove markdown code fences if present
-    if cleaned.startswith("```"):
-        lines = cleaned.split("\n")
-        if lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        cleaned = "\n".join(lines)
-
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError as e:
-        error_pos = e.pos
-
-    # Strategy 1: close unbalanced brackets at the end
-    for _ in range(3):
-        open_braces = cleaned.count("{") - cleaned.count("}")
-        open_brackets = cleaned.count("[") - cleaned.count("]")
-        if open_braces <= 0 and open_brackets <= 0:
-            break
-        fixes = []
-        if cleaned.rstrip()[-1:] in ('"', '\\'):
-            fixes.append('"')
-        fixes.extend(["]" * max(0, open_brackets), "}" * max(0, open_braces)])
-        if fixes:
-            cleaned = cleaned.rstrip().rstrip(",") + "".join(fixes)
-        try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
-            continue
-
-    # Strategy 2: truncate at the JSON error position, close structure
-    truncated = cleaned[:error_pos].rstrip().rstrip(",")
-    # Count open brackets in truncated portion and close them
-    open_b = truncated.count("{") - truncated.count("}")
-    open_a = truncated.count("[") - truncated.count("]")
-    truncated = truncated + "]" * max(0, open_a) + "}" * max(0, open_b)
-    try:
-        return json.loads(truncated)
-    except json.JSONDecodeError:
-        pass
-
-    # Strategy 3: scan backward from error position for last valid "}" closing an entry
-    # Track nesting so we don't match braces inside strings
-    depth = 0
-    in_string = False
-    escape = False
-    last_entry_end = -1
-    for i, ch in enumerate(cleaned[:error_pos]):
-        if escape:
-            escape = False
-            continue
-        if ch == '\\':
-            escape = True
-            continue
-        if ch == '"':
-            in_string = not in_string
-            continue
-        if in_string:
-            continue
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            depth -= 1
-            if depth == 1:  # back to translated_blocks array level — entry just closed
-                last_entry_end = i + 1
-
-    if last_entry_end > 0:
-        truncated = cleaned[:last_entry_end].rstrip().rstrip(",") + "]}"
-        try:
-            return json.loads(truncated)
-        except json.JSONDecodeError:
-            pass
-
-    return None
+    """Backward-compatible export for term extraction code."""
+    return _harness_parse_json_response(content)
 
 
-async def _call_openai_compatible(client: httpx.AsyncClient, config: LLMConfig,
-                                  system_prompt: str, user_msg: str) -> list[dict] | None:
-    payload = {
-        "model": config.model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_msg},
-        ],
-        "temperature": config.temperature,
-        "max_tokens": config.max_tokens,
-        "response_format": {"type": "json_object"},
-    }
+async def _call_openai_compatible_raw(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    system_prompt: str,
+    user_msg: str,
+    payload: dict | None = None,
+) -> str | None:
+    if payload is None:
+        payload = {
+            "model": config.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_msg},
+            ],
+            "temperature": config.temperature,
+            "max_tokens": config.max_tokens,
+            "response_format": {"type": "json_object"},
+        }
     headers = {"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/json"}
-    r = await client.post(f"{config.base_url}/chat/completions", json=payload, headers=headers, timeout=300.0)
+    r = await client.post(
+        f"{config.base_url}/chat/completions",
+        json=payload,
+        headers=headers,
+        timeout=300.0,
+    )
     if r.status_code != 200:
-        logger.warning(f"LLM API error {r.status_code}: {r.text[:200]}")
+        logger.warning("LLM API error %s: %s", r.status_code, r.text[:200])
         return None
     data = r.json()
-    content = data["choices"][0]["message"]["content"].strip()
-    parsed = _parse_json_response(content)
-    if parsed is None:
-        logger.warning(f"LLM returned unparseable JSON (first 200): {content[:200]}")
-        return None
-    return parsed.get("translated_blocks", [])
+    return data["choices"][0]["message"]["content"].strip()
 
 
-async def _call_anthropic(client: httpx.AsyncClient, config: LLMConfig,
-                           system_prompt: str, user_msg: str) -> list[dict] | None:
-    payload = {
-        "model": config.model,
-        "max_tokens": config.max_tokens,
-        "temperature": config.temperature,
-        "system": system_prompt,
-        "messages": [{"role": "user", "content": user_msg}],
+async def _call_anthropic_raw(
+    client: httpx.AsyncClient,
+    config: LLMConfig,
+    system_prompt: str,
+    user_msg: str,
+    payload: dict | None = None,
+) -> str | None:
+    if payload is None:
+        payload = {
+            "model": config.model,
+            "max_tokens": config.max_tokens,
+            "temperature": config.temperature,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_msg}],
+        }
+    headers = {
+        "x-api-key": config.api_key,
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
     }
-    headers = {"x-api-key": config.api_key, "Content-Type": "application/json", "anthropic-version": "2023-06-01"}
-    r = await client.post(f"{config.base_url}/v1/messages", json=payload, headers=headers, timeout=300.0)
+    r = await client.post(
+        f"{config.base_url}/v1/messages",
+        json=payload,
+        headers=headers,
+        timeout=300.0,
+    )
     if r.status_code != 200:
-        logger.warning(f"Anthropic API error {r.status_code}: {r.text[:200]}")
+        logger.warning("Anthropic API error %s: %s", r.status_code, r.text[:200])
         return None
     data = r.json()
-    content = data["content"][0]["text"].strip()
-    parsed = _parse_json_response(content)
-    if parsed is None:
-        logger.warning(f"Anthropic returned unparseable JSON (first 200): {content[:200]}")
-        return None
-    return parsed.get("translated_blocks", [])
+    return data["content"][0]["text"].strip()
 
 
 async def test_llm_connection(client: httpx.AsyncClient, config: LLMConfig) -> tuple[bool, str]:
@@ -232,8 +339,9 @@ async def test_llm_connection(client: httpx.AsyncClient, config: LLMConfig) -> t
     try:
         blocks = [{"id": 0, "text": "test"}]
         result = await translate_blocks(client, config, blocks, [], "English", "Chinese")
-        if result and result[0].get("text"):
+        text = (result[0].get("text", "") if result else "").strip()
+        if text and not text.startswith("?translation failed"):
             return True, f"Connection OK (model: {config.model})"
-        return False, "Empty response from LLM"
+        return False, "LLM returned a translation failure marker"
     except Exception as e:
         return False, str(e)

@@ -1,4 +1,5 @@
 import logging
+import json
 import os
 import re
 import shutil
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import asyncio
 import threading
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from string import Template
 from contextlib import contextmanager
@@ -24,6 +26,8 @@ NO_SOURCE_PLACEHOLDER_RE = re.compile(
 )
 CJK_RE = re.compile(r"[\u3400-\u9fff]")
 LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+PageProgressCallback = Callable[[int, int], None]
+_LEGACY_PDF2ZH_LOCK = threading.Lock()
 
 
 class PDFMathTranslateUnavailable(RuntimeError):
@@ -37,6 +41,7 @@ def translate_pdf_with_pdfmath(
     target_lang: str,
     config: LLMConfig,
     glossary_terms: list[dict],
+    progress_callback: PageProgressCallback | None = None,
 ) -> tuple[Path, Path]:
     """Translate PDF with PDFMathTranslate/pdf2zh preserving layout."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -46,21 +51,298 @@ def translate_pdf_with_pdfmath(
     prompt = _build_prompt(glossary_terms)
     _clear_legacy_pdf2zh_cache()
 
-    try:
-        outputs = _translate_with_module(
-            input_path, output_dir, lang_in, lang_out, service, envs, prompt
+    runtime_python = _pdf2zh_runtime_python()
+    if runtime_python is not None:
+        logger.info(
+            "PDFMathTranslate primary engine: pdf2zh-next 2.8.2 via %s; "
+            "LLM service=%s model=%s",
+            runtime_python,
+            service,
+            envs.get("OPENAI_MODEL") or envs.get("OLLAMA_MODEL") or "default",
         )
-    except ModuleNotFoundError:
-        outputs = _translate_with_cli(
-            input_path, output_dir, lang_in, lang_out, service, envs, prompt
+        outputs = _translate_with_external_runtime(
+            runtime_python,
+            input_path,
+            output_dir,
+            lang_in,
+            lang_out,
+            service,
+            envs,
+            prompt,
+            glossary_terms,
+            progress_callback,
         )
+    else:
+        try:
+            outputs = _translate_with_module(
+                input_path,
+                output_dir,
+                lang_in,
+                lang_out,
+                service,
+                envs,
+                prompt,
+                progress_callback,
+            )
+        except (ImportError, ModuleNotFoundError):
+            outputs = _translate_with_cli(
+                input_path,
+                output_dir,
+                lang_in,
+                lang_out,
+                service,
+                envs,
+                prompt,
+                progress_callback,
+            )
     for output in outputs:
+        restored = _restore_missing_protected_values(input_path, output)
+        if restored:
+            logger.info(
+                "Restored %d protected PDF values at source coordinates: %s",
+                len(restored),
+                restored,
+            )
         _remove_empty_placeholders(output)
         _repair_untranslated_footnotes(
             input_path, output, lang_in, lang_out, config, glossary_terms
         )
         _remove_empty_placeholders(output)
     return outputs
+
+
+def _restore_missing_protected_values(
+    source_path: Path,
+    output_path: Path,
+) -> list[str]:
+    """Restore identifiers dropped by the layout engine without retranslating."""
+    if not source_path.is_file() or not output_path.is_file():
+        return []
+
+    import fitz
+    from app.services.protected_values import (
+        extract_protected_values,
+        missing_protected_values,
+    )
+
+    source = fitz.open(source_path)
+    output = fitz.open(output_path)
+    tmp_path = output_path.with_name(f"{output_path.stem}.protected{output_path.suffix}")
+    restored: list[str] = []
+    try:
+        if len(source) != len(output):
+            return []
+        source_text = _document_text_for_restore(source)
+        output_text = _document_text_for_restore(output)
+        protected = extract_protected_values(source_text)
+        missing = missing_protected_values(protected, output_text)
+        if not missing:
+            return []
+
+        insertions: dict[int, list[tuple[object, str, float]]] = {}
+        for value in missing:
+            for page_index, source_page in enumerate(source):
+                rects = source_page.search_for(value)
+                if not rects:
+                    continue
+                output_page = output[page_index]
+                x_scale = output_page.rect.width / max(1.0, source_page.rect.width)
+                y_scale = output_page.rect.height / max(1.0, source_page.rect.height)
+                for source_rect in rects:
+                    target = fitz.Rect(
+                        source_rect.x0 * x_scale,
+                        source_rect.y0 * y_scale,
+                        source_rect.x1 * x_scale,
+                        source_rect.y1 * y_scale,
+                    )
+                    fontsize = max(5.0, min(12.0, source_rect.height * y_scale * 0.8))
+                    insertions.setdefault(page_index, []).append(
+                        (target, value, fontsize)
+                    )
+                restored.append(value)
+                break
+
+        if not insertions:
+            return []
+
+        for page_index, items in insertions.items():
+            page = output[page_index]
+            for rect, _, _ in items:
+                page.add_redact_annot(rect, fill=(1, 1, 1))
+            page.apply_redactions()
+            for rect, value, fontsize in items:
+                baseline = (rect.x0, rect.y1 - max(0.5, rect.height * 0.12))
+                page.insert_text(
+                    baseline,
+                    value,
+                    fontname="helv",
+                    fontsize=fontsize,
+                    color=(0, 0, 0),
+                )
+
+        tmp_path.unlink(missing_ok=True)
+        output.save(tmp_path, garbage=4, deflate=True)
+    finally:
+        source.close()
+        output.close()
+
+    if restored:
+        tmp_path.replace(output_path)
+    else:
+        tmp_path.unlink(missing_ok=True)
+    return list(dict.fromkeys(restored))
+
+
+def _document_text_for_restore(document) -> str:
+    return "\n".join(page.get_text() for page in document)
+
+
+def _pdf2zh_runtime_python() -> Path | None:
+    configured = (os.getenv("PDF2ZH_PYTHON") or "").strip()
+    if configured:
+        candidate = Path(configured).expanduser()
+        if candidate.is_file():
+            return candidate.resolve()
+        raise PDFMathTranslateUnavailable(
+            f"PDF2ZH_PYTHON does not point to a Python executable: {candidate}"
+        )
+
+    from app.paths import get_project_root
+
+    executable = "python.exe" if os.name == "nt" else "python"
+    candidate = get_project_root() / ".pdf2zh-runtime" / (
+        "Scripts" if os.name == "nt" else "bin"
+    ) / executable
+    return candidate.resolve() if candidate.is_file() else None
+
+
+def _parse_worker_event(line: str) -> dict | None:
+    marker = "PDF2ZH_EVENT "
+    offset = (line or "").find(marker)
+    if offset < 0:
+        return None
+    payload = (line[offset + len(marker):]).strip()
+    try:
+        value = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _translate_with_external_runtime(
+    runtime_python: Path,
+    input_path: Path,
+    output_dir: Path,
+    lang_in: str,
+    lang_out: str,
+    service: str,
+    envs: dict,
+    prompt: Template,
+    glossary_terms: list[dict],
+    progress_callback: PageProgressCallback | None,
+) -> tuple[Path, Path]:
+    worker = Path(__file__).with_name("pdf2zh_worker.py")
+    if not worker.is_file():
+        raise PDFMathTranslateUnavailable(f"pdf2zh worker not found: {worker}")
+
+    request = {
+        "input": str(input_path.resolve()),
+        "output": str(output_dir.resolve()),
+        "lang_in": lang_in,
+        "lang_out": lang_out,
+        "service": service,
+        "thread": 4,
+        "envs": {key: value for key, value in envs.items() if value is not None},
+        "system_prompt": (
+            "You are a professional maritime and port-state-control translator. "
+            "Translate all headings, field labels, descriptions, notes, and action text. "
+            "Preserve vessel/person names, IMO numbers, dates, contact details, codes, "
+            "checkboxes, and formula placeholders exactly. Output translation only."
+        ),
+        "glossary_terms": glossary_terms,
+    }
+    request_path: Path | None = None
+    process = None
+    tail: list[str] = []
+    result: dict | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            suffix=".pdf2zh-request.json",
+            prefix=".",
+            dir=output_dir,
+            delete=False,
+        ) as handle:
+            json.dump(request, handle, ensure_ascii=False)
+            request_path = Path(handle.name)
+
+        run_env = os.environ.copy()
+        run_env["PYTHONUTF8"] = "1"
+        process = subprocess.Popen(
+            [str(runtime_python), str(worker), str(request_path)],
+            cwd=str(output_dir),
+            env=run_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        assert process.stdout is not None
+        for line in process.stdout:
+            clean = line.rstrip()
+            if clean:
+                tail.append(clean)
+                tail = tail[-80:]
+            event = _parse_worker_event(clean)
+            if event is None:
+                continue
+            if event.get("type") == "progress" and progress_callback:
+                _notify_progress(
+                    progress_callback,
+                    int(event.get("current") or 0),
+                    int(event.get("total") or 0),
+                    str(event.get("message") or "PDF translation"),
+                )
+            elif event.get("type") == "result":
+                result = event
+
+        returncode = process.wait()
+        if returncode != 0:
+            raise RuntimeError(
+                "PDFMathTranslate worker failed: " + "\n".join(tail)[-4000:]
+            )
+        if not result:
+            raise RuntimeError(
+                "PDFMathTranslate worker finished without output metadata: "
+                + "\n".join(tail)[-2000:]
+            )
+
+        mono = Path(str(result.get("mono", "")))
+        dual = Path(str(result.get("dual", "")))
+        if not mono.is_file() or not dual.is_file():
+            raise RuntimeError("PDFMathTranslate worker output PDFs were not found")
+        return mono, dual
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+        if request_path is not None:
+            request_path.unlink(missing_ok=True)
+
+
+def _notify_progress(
+    callback: PageProgressCallback,
+    current: int,
+    total: int,
+    message: str,
+) -> None:
+    try:
+        callback(current, total, message)
+    except TypeError:
+        callback(current, total)
 
 
 def _translate_with_module(
@@ -71,14 +353,24 @@ def _translate_with_module(
     service: str,
     envs: dict,
     prompt: Template,
+    progress_callback: PageProgressCallback | None,
 ) -> tuple[Path, Path]:
     try:
         from pdf2zh import translate
     except ImportError:
         return _translate_with_legacy_module(
-            input_path, output_dir, lang_in, lang_out, service, envs
+            input_path,
+            output_dir,
+            lang_in,
+            lang_out,
+            service,
+            envs,
+            progress_callback,
         )
 
+    page_count = _page_count(input_path)
+    if progress_callback:
+        progress_callback(0, page_count)
     result = translate(
         files=[str(input_path)],
         output=str(output_dir),
@@ -92,6 +384,8 @@ def _translate_with_module(
     )
     if not result:
         raise RuntimeError("PDFMathTranslate did not produce output files")
+    if progress_callback:
+        progress_callback(page_count, page_count)
     mono, dual = result[0]
     return Path(mono), Path(dual)
 
@@ -103,12 +397,18 @@ def _translate_with_legacy_module(
     lang_out: str,
     service: str,
     envs: dict,
+    progress_callback: PageProgressCallback | None,
 ) -> tuple[Path, Path]:
     from pdf2zh import pdf2zh
 
     run_env = os.environ.copy()
     run_env.update({k: str(v) for k, v in envs.items() if v is not None})
-    with _patched_environ(run_env), _pushd(output_dir):
+    with (
+        _LEGACY_PDF2ZH_LOCK,
+        _legacy_progress_reporting(progress_callback),
+        _patched_environ(run_env),
+        _pushd(output_dir),
+    ):
         pdf2zh.setup_log()
         pdf2zh.extract_text(
             files=[str(input_path.resolve())],
@@ -134,6 +434,7 @@ def _translate_with_cli(
     service: str,
     envs: dict,
     prompt: Template,
+    progress_callback: PageProgressCallback | None,
 ) -> tuple[Path, Path]:
     exe = shutil.which("pdf2zh") or _venv_pdf2zh_exe()
     if not exe:
@@ -157,6 +458,9 @@ def _translate_with_cli(
         "-t",
         "4",
     ]
+    page_count = _page_count(input_path)
+    if progress_callback:
+        progress_callback(0, page_count)
     completed = subprocess.run(
         cmd,
         env=run_env,
@@ -170,6 +474,8 @@ def _translate_with_cli(
             "PDFMathTranslate failed: "
             + (completed.stderr or completed.stdout or "unknown error")[-2000:]
         )
+    if progress_callback:
+        progress_callback(page_count, page_count)
 
     stem = input_path.stem
     mono = output_dir / f"{stem}-zh.pdf"
@@ -177,6 +483,48 @@ def _translate_with_cli(
     if not mono.exists() or not dual.exists():
         raise RuntimeError("PDFMathTranslate finished but output PDFs were not found")
     return mono, dual
+
+
+def _with_page_progress(
+    iterable: Iterable,
+    total: int,
+    callback: PageProgressCallback | None,
+) -> Iterator:
+    for current, item in enumerate(iterable, 1):
+        yield item
+        if callback:
+            callback(current, total)
+
+
+@contextmanager
+def _legacy_progress_reporting(callback: PageProgressCallback | None):
+    if callback is None:
+        yield
+        return
+
+    import pdf2zh.high_level as high_level
+
+    original_tqdm = high_level.tqdm.tqdm
+
+    def reporting_tqdm(iterable, *args, total=None, **kwargs):
+        wrapped = original_tqdm(iterable, *args, total=total, **kwargs)
+        return _with_page_progress(wrapped, int(total or 0), callback)
+
+    high_level.tqdm.tqdm = reporting_tqdm
+    try:
+        yield
+    finally:
+        high_level.tqdm.tqdm = original_tqdm
+
+
+def _page_count(input_path: Path) -> int:
+    import fitz
+
+    document = fitz.open(input_path)
+    try:
+        return len(document)
+    finally:
+        document.close()
 
 
 def _pdf2zh_service_config(config: LLMConfig) -> tuple[str, dict]:

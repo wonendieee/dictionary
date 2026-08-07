@@ -1,6 +1,6 @@
 """
 Step 3: Batch translation of extracted terms using LLM API.
-Supports OpenAI, Anthropic, DeepSeek, and Ollama providers.
+Supports OpenAI, Anthropic, DeepSeek, GLM, and Ollama providers.
 Configure via .env file or environment variables.
 """
 import os
@@ -35,7 +35,7 @@ CONCURRENT_BATCHES = 10     # parallel batch requests (V4 Flash handles higher c
 
 @dataclass
 class LLMConfig:
-    provider: str        # "openai" | "anthropic" | "deepseek" | "ollama"
+    provider: str        # "openai" | "anthropic" | "deepseek" | "glm" | "ollama"
     api_key: str
     base_url: str
     model: str
@@ -45,6 +45,7 @@ class LLMConfig:
     @classmethod
     def from_env(cls) -> "LLMConfig":
         provider = os.getenv("LLM_PROVIDER", "deepseek").lower()
+        provider = {"zhipu": "glm", "zhipuai": "glm"}.get(provider, provider)
         if provider == "openai":
             return cls(
                 provider="openai",
@@ -59,6 +60,13 @@ class LLMConfig:
                 base_url=os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
                 model=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6"),
             )
+        elif provider == "glm":
+            return cls(
+                provider="glm",
+                api_key=os.getenv("GLM_API_KEY", ""),
+                base_url=os.getenv("GLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4"),
+                model=os.getenv("GLM_MODEL", "glm-5.2"),
+            )
         elif provider == "ollama":
             return cls(
                 provider="ollama",
@@ -70,8 +78,8 @@ class LLMConfig:
             return cls(
                 provider="deepseek",
                 api_key=os.getenv("DEEPSEEK_API_KEY", ""),
-                base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
-                model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+                base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+                model=os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash"),
             )
 
 
@@ -123,7 +131,7 @@ async def translate_batch_openai(
     config: LLMConfig,
     batch_terms: list[str],
 ) -> list[str]:
-    """Translate a batch using OpenAI-compatible API (OpenAI, DeepSeek, Ollama)."""
+    """Translate a batch using OpenAI-compatible API (OpenAI, DeepSeek, GLM, Ollama)."""
     terms_text = "\n".join(batch_terms)
     payload = {
         "model": config.model,
@@ -300,6 +308,9 @@ def main():
         logger.info("  # Or for OpenAI:")
         logger.info("  LLM_PROVIDER=openai")
         logger.info("  OPENAI_API_KEY=sk-your-key-here")
+        logger.info("  # Or for GLM:")
+        logger.info("  LLM_PROVIDER=glm")
+        logger.info("  GLM_API_KEY=your-glm-key-here")
         return
 
     logger.info(f"Using provider: {config.provider}, model: {config.model}")

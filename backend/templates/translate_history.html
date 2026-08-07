@@ -2,24 +2,31 @@
 {% block content %}
 <div class="page-header"><h1>Translation History</h1></div>
 <table class="data-table">
-    <thead><tr><th>Filename</th><th>Time</th><th>Status</th><th>Actions</th></tr></thead>
-    <tbody id="history-body"><tr><td colspan="4">Loading...</td></tr></tbody>
+    <thead><tr><th>Filename</th><th>Time</th><th>Status</th><th>Remarks</th><th>Actions</th></tr></thead>
+    <tbody id="history-body"><tr><td colspan="5">Loading...</td></tr></tbody>
 </table>
 <script>
 fetch('/api/v1/translate/history/list').then(r => r.json()).then(data => {
     var tbody = document.getElementById('history-body');
-    if (!data.jobs.length) { tbody.innerHTML = '<tr><td colspan="4" class="empty">No translation history yet</td></tr>'; return; }
+    if (!data.jobs.length) { tbody.innerHTML = '<tr><td colspan="5" class="empty">No translation history yet</td></tr>'; return; }
     tbody.innerHTML = data.jobs.map(function(j) {
         return '<tr>' +
             '<td>' + j.filename + '</td>' +
             '<td>' + new Date(j.created_at).toLocaleString() + '</td>' +
             '<td><span class="badge badge-' + j.status + '">' + j.status + '</span></td>' +
+            '<td><pre class="history-remarks">' + escapeHtml(j.quality_summary || '') + '</pre></td>' +
             '<td>' + (j.status === 'completed' ?
-                (j.downloads.original ? '<a href="' + j.downloads.original + '" class="btn btn-sm btn-primary">Original</a> ' : '') +
+                (j.downloads.original ? '<a href="' + j.downloads.original + '" class="btn btn-sm btn-primary">Translated Layout</a> ' : '') +
                 (j.downloads.bilingual ? '<a href="' + j.downloads.bilingual + '" class="btn btn-sm">Bilingual</a>' : '') :
                 j.status === 'failed' ? '<span class="error">' + (j.error_message || '') + '</span>' : 'In progress...') +
             '</td></tr>';
     }).join('');
 });
+
+function escapeHtml(str) {
+    var div = document.createElement('div');
+    div.textContent = str || '';
+    return div.innerHTML;
+}
 </script>
 {% endblock %}

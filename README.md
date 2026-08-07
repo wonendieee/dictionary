@@ -30,7 +30,7 @@ A self-hosted maritime terminology dictionary system with LLM-powered document t
 - 导出 CSV + 一键导入到词典 (Dashboard)
 
 **LLM 支持**
-- OpenAI / Anthropic (Claude) / DeepSeek / Ollama 本地模型
+- OpenAI / Anthropic (Claude) / DeepSeek / GLM / Ollama 本地模型
 - 通过 Settings 页面配置 provider、model、API key
 - 支持 temperature、max_tokens 调参
 
@@ -65,7 +65,7 @@ Dictionary/
 │   │   │   ├── llm.py       # LLM 配置 API
 │   │   │   └── sources.py   # 术语来源 API
 │   │   ├── services/
-│   │   │   ├── llm_client.py       # LLM 调用 (OpenAI/Anthropic/DeepSeek/Ollama)
+│   │   │   ├── llm_client.py       # LLM 调用 (OpenAI/Anthropic/DeepSeek/GLM/Ollama)
 │   │   │   ├── term_extractor.py   # LLM 术语提取
 │   │   │   ├── term_matcher.py     # 术语表匹配
 │   │   │   ├── job_manager.py      # 翻译流水线
@@ -120,7 +120,7 @@ A self-hosted maritime terminology dictionary system with LLM-powered document t
 - Export CSV + one-click import to Dashboard
 
 **LLM Support**
-- OpenAI / Anthropic (Claude) / DeepSeek / Ollama local models
+- OpenAI / Anthropic (Claude) / DeepSeek / GLM / Ollama local models
 - Configure via Settings page (provider, model, API key, temperature, max_tokens)
 
 ### Quick Start

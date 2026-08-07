@@ -1,6 +1,12 @@
 import os
 from fastapi import APIRouter, HTTPException
 from app.models.translation import LLMConfigModel
+from app.services.llm_client import (
+    LLM_PROVIDER_SETTINGS,
+    normalize_base_url,
+    normalize_model,
+    normalize_provider,
+)
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 
@@ -8,42 +14,39 @@ router = APIRouter(prefix="/llm", tags=["llm"])
 @router.get("/config")
 async def get_config():
     """Return current LLM config without secrets."""
-    provider = os.getenv("LLM_PROVIDER", "deepseek")
-    env_map = {
-        "openai": "OPENAI_MODEL",
-        "anthropic": "ANTHROPIC_MODEL",
-        "deepseek": "DEEPSEEK_MODEL",
-        "ollama": "OLLAMA_MODEL",
-    }
-    url_map = {
-        "openai": "OPENAI_BASE_URL",
-        "anthropic": "ANTHROPIC_BASE_URL",
-        "deepseek": "DEEPSEEK_BASE_URL",
-        "ollama": "OLLAMA_BASE_URL",
-    }
-    key_env = f"{provider.upper()}_API_KEY"
+    provider = normalize_provider(os.getenv("LLM_PROVIDER", "deepseek"))
+    if provider not in LLM_PROVIDER_SETTINGS:
+        provider = "deepseek"
+    key_env, url_env, model_env, default_url, default_model = LLM_PROVIDER_SETTINGS[provider]
     return {
         "provider": provider,
-        "model": os.getenv(env_map.get(provider, ""), ""),
-        "base_url": os.getenv(url_map.get(provider, ""), ""),
-        "api_key_set": bool(os.getenv(key_env)),
+        "model": normalize_model(provider, os.getenv(model_env) or default_model) or default_model,
+        "base_url": normalize_base_url(provider, os.getenv(url_env) or default_url) or default_url,
+        "api_key_set": bool(key_env and os.getenv(key_env)),
     }
 
 
 @router.put("/config")
 async def update_config(config: LLMConfigModel):
     """Update LLM config in .env file (does NOT overwrite API key)."""
-    env_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", ".env")
-    env_path = os.path.abspath(env_path)
+    from app.paths import get_project_root
+    env_path = str(get_project_root() / ".env")
 
-    with open(env_path, "r") as f:
+    provider = normalize_provider(config.provider)
+    if provider not in LLM_PROVIDER_SETTINGS:
+        raise HTTPException(status_code=400, detail=f"Unsupported provider: {config.provider}")
+
+    with open(env_path, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
     updates = {
-        "LLM_PROVIDER": config.provider,
-        f"{config.provider.upper()}_BASE_URL": config.base_url,
-        f"{config.provider.upper()}_MODEL": config.model,
+        "LLM_PROVIDER": provider,
+        f"{provider.upper()}_BASE_URL": normalize_base_url(provider, config.base_url) or config.base_url,
+        f"{provider.upper()}_MODEL": normalize_model(provider, config.model) or config.model,
     }
+    api_key = (config.api_key or "").strip()
+    if api_key:
+        updates[f"{provider.upper()}_API_KEY"] = api_key
 
     new_lines = []
     updated = set()
@@ -59,11 +62,18 @@ async def update_config(config: LLMConfigModel):
         if not matched:
             new_lines.append(line)
 
-    with open(env_path, "w") as f:
+    missing = [key for key in updates if key not in updated]
+    if missing:
+        if new_lines and new_lines[-1].strip():
+            new_lines.append("\n")
+        for key in missing:
+            new_lines.append(f"{key}={updates[key]}\n")
+
+    with open(env_path, "w", encoding="utf-8") as f:
         f.writelines(new_lines)
 
     from dotenv import load_dotenv
-    load_dotenv(override=True)
+    load_dotenv(env_path, override=True)
 
     return {"status": "ok"}
 

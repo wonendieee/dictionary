@@ -283,6 +283,16 @@ h2 { font-size: 1.3em; font-weight: 600; margin: 24px 0 16px; color: var(--text-
 .badge.badge-completed { background: #e8f5e9; color: #2e7d32; }
 .badge.badge-failed { background: #fce4ec; color: #c62828; }
 .badge.badge-processing, .badge.badge-parsing, .badge.badge-translating, .badge.badge-assembling { background: #e8f4fd; color: var(--primary); }
+.history-remarks {
+    max-width: 420px;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
 
 .source-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 12px; box-shadow: var(--shadow); }
 .source-card h3, .source-card h4 { margin: 0 0 8px 0; }

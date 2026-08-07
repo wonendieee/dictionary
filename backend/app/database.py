@@ -3,7 +3,16 @@ import json
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "merged_dictionary.db"
+from .paths import get_project_root
+
+DB_PATH = get_project_root() / "data" / "merged_dictionary.db"
+
+REQUIRED_IMO_TERMS = (
+    {
+        "term": "authorities",
+        "translation": "主管机关",
+    },
+)
 
 
 def get_connection() -> sqlite3.Connection:
@@ -273,6 +282,10 @@ def run_migrations(conn: sqlite3.Connection):
             output_formats      TEXT NOT NULL DEFAULT '["original","bilingual"]',
             status              TEXT NOT NULL DEFAULT 'pending',
             progress            REAL DEFAULT 0.0,
+            progress_stage      TEXT DEFAULT 'parsing',
+            progress_current    INTEGER DEFAULT 0,
+            progress_total      INTEGER DEFAULT 0,
+            progress_message    TEXT DEFAULT '',
             error_message       TEXT,
             parsed_text         TEXT,
             term_map_used       TEXT,
@@ -280,7 +293,10 @@ def run_migrations(conn: sqlite3.Connection):
             output_bilingual_path TEXT,
             total_terms_matched INTEGER DEFAULT 0,
             llm_tokens_used     INTEGER DEFAULT 0,
+            quality_notes       TEXT DEFAULT '[]',
             progress_log        TEXT DEFAULT '',
+            validation_result   TEXT DEFAULT '{}',
+            fallback_used       INTEGER DEFAULT 0,
             created_at          TEXT DEFAULT (datetime('now')),
             completed_at        TEXT
         );
@@ -321,11 +337,28 @@ def run_migrations(conn: sqlite3.Connection):
         );
     """)
 
-    # Add new columns to existing tables if missing
-    for col, table in [("subcategory", "imo_terms"), ("progress_log", "translation_jobs"),
-                       ("translation_font", "translation_jobs")]:
+    # Add new columns to existing tables if missing.
+    try:
+        conn.execute("ALTER TABLE imo_terms ADD COLUMN subcategory TEXT")
+    except sqlite3.OperationalError:
+        pass
+
+    translation_job_columns = {
+        "progress_log": "TEXT DEFAULT ''",
+        "translation_font": "TEXT",
+        "quality_notes": "TEXT DEFAULT '[]'",
+        "progress_stage": "TEXT DEFAULT 'parsing'",
+        "progress_current": "INTEGER DEFAULT 0",
+        "progress_total": "INTEGER DEFAULT 0",
+        "progress_message": "TEXT DEFAULT ''",
+        "validation_result": "TEXT DEFAULT '{}'",
+        "fallback_used": "INTEGER DEFAULT 0",
+    }
+    for column, definition in translation_job_columns.items():
         try:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+            conn.execute(
+                f"ALTER TABLE translation_jobs ADD COLUMN {column} {definition}"
+            )
         except sqlite3.OperationalError:
             pass
 
@@ -349,6 +382,88 @@ def seed_sources(conn: sqlite3.Connection):
     conn.execute(
         "UPDATE imo_terms SET subcategory='MSC' WHERE is_msc=1"
     )
+    conn.commit()
+
+
+def seed_required_imo_terms(conn: sqlite3.Connection):
+    """Ensure manually approved IMO glossary entries required by translation policy."""
+    for item in REQUIRED_IMO_TERMS:
+        term = item["term"].strip()
+        normalized = term.lower()
+        translation = item["translation"].strip()
+        first_letter = normalized[0].upper() if normalized and normalized[0].isalpha() else "#"
+
+        row = conn.execute(
+            """SELECT it.id AS imo_id, e.id AS entry_id, e.source
+               FROM imo_terms it
+               JOIN entries e ON e.id = it.merged_entry_id
+               WHERE lower(it.term) = ?
+               ORDER BY CASE e.source WHEN 'imo_extracted' THEN 0 WHEN 'both' THEN 1 ELSE 2 END
+               LIMIT 1""",
+            (normalized,),
+        ).fetchone()
+
+        if row:
+            source = "both" if row["source"] == "maritime_dict" else row["source"]
+            conn.execute(
+                """UPDATE entries
+                   SET chinese_translations = ?, review_status = 'approved',
+                       source = ?, updated_at = datetime('now')
+                   WHERE id = ?""",
+                (translation, source, row["entry_id"]),
+            )
+            conn.execute(
+                """UPDATE imo_terms
+                   SET llm_translation = ?, translation_status = 'approved',
+                       model_used = 'manual'
+                   WHERE id = ?""",
+                (translation, row["imo_id"]),
+            )
+            continue
+
+        entry = conn.execute(
+            """SELECT id FROM entries
+               WHERE english_term_normalized = ? AND source IN ('imo_extracted', 'both')
+               ORDER BY CASE source WHEN 'imo_extracted' THEN 0 ELSE 1 END
+               LIMIT 1""",
+            (normalized,),
+        ).fetchone()
+
+        if entry:
+            entry_id = entry["id"]
+            conn.execute(
+                """UPDATE entries
+                   SET chinese_translations = ?, review_status = 'approved',
+                       updated_at = datetime('now')
+                   WHERE id = ?""",
+                (translation, entry_id),
+            )
+        else:
+            cur = conn.execute(
+                """INSERT INTO entries (
+                       english_term, english_term_normalized, chinese_translations,
+                       translation_count, first_letter, source, review_status, term_length
+                   )
+                   VALUES (?, ?, ?, 1, ?, 'imo_extracted', 'approved', ?)""",
+                (term, normalized, translation, first_letter, len(normalized.split())),
+            )
+            entry_id = cur.lastrowid
+
+        conn.execute(
+            """INSERT INTO imo_terms (
+                   term, total_freq, doc_count, score, llm_translation,
+                   translation_status, model_used, is_acronym, sample_contexts,
+                   merged_entry_id, is_msc, subcategory
+               )
+               VALUES (?, 0, 0, 0.0, ?, 'approved', 'manual', 0, ?, ?, 0, NULL)""",
+            (
+                normalized,
+                translation,
+                "Manual IMO glossary entry required by translation policy.",
+                entry_id,
+            ),
+        )
+
     conn.commit()
 
 
@@ -446,8 +561,72 @@ def get_job(conn: sqlite3.Connection, job_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def update_job_progress(
+    conn: sqlite3.Connection,
+    job_id: int,
+    *,
+    status: str,
+    stage: str,
+    current: int = 0,
+    total: int = 0,
+    message: str = "",
+    fallback_used: bool | None = None,
+    allow_retry_update: bool = False,
+):
+    """Persist structured progress without allowing stale updates to rewind it."""
+    from app.services.translation_progress import stage_progress
+
+    calculated_progress = stage_progress(stage, current, total)
+    row = conn.execute(
+        "SELECT progress FROM translation_jobs WHERE id=?", (job_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Translation job {job_id} does not exist")
+
+    previous_progress = float(row["progress"] or 0.0)
+    if (
+        calculated_progress + 1e-9 < previous_progress
+        and not allow_retry_update
+    ):
+        return
+
+    assignments = [
+        "status=?",
+        "progress=?",
+        "progress_stage=?",
+        "progress_current=?",
+        "progress_total=?",
+        "progress_message=?",
+    ]
+    params: list = [
+        status,
+        max(previous_progress, calculated_progress),
+        stage,
+        max(0, int(current)),
+        max(0, int(total)),
+        message,
+    ]
+    if fallback_used is not None:
+        assignments.append("fallback_used=?")
+        params.append(1 if fallback_used else 0)
+    if status == "completed":
+        assignments.append("completed_at=datetime('now')")
+
+    params.append(job_id)
+    conn.execute(
+        f"UPDATE translation_jobs SET {', '.join(assignments)} WHERE id=?", params
+    )
+    conn.commit()
+
+
 def update_job_status(conn: sqlite3.Connection, job_id: int, status: str,
                       progress: float | None = None, error: str | None = None):
+    if status == "completed":
+        row = conn.execute(
+            "SELECT file_type FROM translation_jobs WHERE id=?", (job_id,)
+        ).fetchone()
+        if row is not None and row["file_type"] == "pdf":
+            raise ValueError("Use complete_translation_job for completed PDF jobs")
     parts = ["status = ?"]
     params: list = [status]
     if progress is not None:
@@ -466,12 +645,59 @@ def update_job_status(conn: sqlite3.Connection, job_id: int, status: str,
 def update_job_outputs(conn: sqlite3.Connection, job_id: int,
                        original_path: str | None, bilingual_path: str | None,
                        parsed_text: str | None, term_map_used: str | None,
-                       terms_matched: int, tokens_used: int):
+                       terms_matched: int, tokens_used: int,
+                       quality_notes: str | None = None):
     conn.execute(
         """UPDATE translation_jobs SET output_original_path=?, output_bilingual_path=?,
-           parsed_text=?, term_map_used=?, total_terms_matched=?, llm_tokens_used=?
+           parsed_text=?, term_map_used=?, total_terms_matched=?, llm_tokens_used=?,
+           quality_notes=COALESCE(?, quality_notes)
            WHERE id=?""",
-        (original_path, bilingual_path, parsed_text, term_map_used, terms_matched, tokens_used, job_id)
+        (original_path, bilingual_path, parsed_text, term_map_used,
+         terms_matched, tokens_used, quality_notes, job_id)
+    )
+    conn.commit()
+
+
+def complete_translation_job(
+    conn: sqlite3.Connection,
+    job_id: int,
+    *,
+    original_path: str | None,
+    bilingual_path: str | None,
+    parsed_text: str,
+    term_map_used: str,
+    terms_matched: int,
+    tokens_used: int,
+    quality_notes: str,
+    validation_result: str,
+    fallback_used: bool,
+):
+    """Atomically publish only a PDF job whose final artifact passed validation."""
+    validation = json.loads(validation_result)
+    if validation.get("valid") is not True:
+        raise ValueError(
+            "Cannot complete translation job without passing validation"
+        )
+    conn.execute(
+        """UPDATE translation_jobs SET output_original_path=?,
+           output_bilingual_path=?, parsed_text=?, term_map_used=?,
+           total_terms_matched=?, llm_tokens_used=?, quality_notes=?,
+           validation_result=?, fallback_used=?, status='completed',
+           progress=1.0, progress_stage='completed', progress_current=1,
+           progress_total=1, progress_message='Translation complete',
+           error_message=NULL, completed_at=datetime('now') WHERE id=?""",
+        (
+            original_path,
+            bilingual_path,
+            parsed_text,
+            term_map_used,
+            terms_matched,
+            tokens_used,
+            quality_notes,
+            validation_result,
+            1 if fallback_used else 0,
+            job_id,
+        ),
     )
     conn.commit()
 

@@ -179,7 +179,7 @@ if (textarea) {
     async function handleFile(file) {
         if (!file) return;
         var ext = file.name.split('.').pop().toLowerCase();
-        if (['pdf', 'docx'].indexOf(ext) === -1) { alert('Only PDF and DOCX supported'); return; }
+        if (['pdf', 'docx', 'txt', 'md', 'csv'].indexOf(ext) === -1) { alert('Only PDF, DOCX, TXT, MD, and CSV supported'); return; }
 
         filenameDisplay.textContent = file.name + ' (' + (file.size / 1024 / 1024).toFixed(1) + ' MB) — Uploading...';
         filenameDisplay.style.display = 'block';
@@ -255,32 +255,60 @@ if (textarea) {
     }
 
     function subscribeProgress(jobId) {
-        var evtSource = new EventSource('/api/v1/translate/' + jobId + '/progress');
-        evtSource.addEventListener('progress', function(e) {
-            var d = JSON.parse(e.data);
-            var pct = Math.round(d.progress * 100);
-            var fill = progressSection.querySelector('.progress-fill');
-            if (fill) fill.style.width = pct + '%';
-            var text = progressSection.querySelector('.progress-text');
-            if (text) text.textContent = pct + '% — ' + statusLabel(d.status);
-        });
-        evtSource.addEventListener('log', function(e) {
-            var d = JSON.parse(e.data);
-            appendLog(d.msg);
-        });
-        evtSource.addEventListener('complete', function() {
-            evtSource.close();
-            fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(function(data) {
-                if (data.text_preview) showPreview(data.text_preview);
-                appendLog('Done!');
-                showResult(data);
+        var attempts = 0;
+        var latestStatus = 'translating';
+        var stopped = false;
+
+        function connect() {
+            if (stopped) return;
+            var evtSource = new EventSource('/api/v1/translate/' + jobId + '/progress');
+            evtSource.addEventListener('progress', function(e) {
+                attempts = 0;
+                var state = JSON.parse(e.data);
+                latestStatus = state.status;
+                var fill = progressSection.querySelector('.progress-fill');
+                if (fill) fill.style.width = Math.round(state.progress * 100) + '%';
+                var label = progressSection.querySelector('.progress-text');
+                if (label) label.textContent = window.TranslationProgress.format(state);
             });
-        });
-        evtSource.addEventListener('error', function() {
-            evtSource.close();
-            appendLog('ERROR: Translation failed');
-            progressSection.innerHTML += '<p class="error">Translation failed. Check history for details.</p>';
-        });
+            evtSource.addEventListener('log', function(e) {
+                var state = JSON.parse(e.data);
+                appendLog(state.msg);
+            });
+            evtSource.addEventListener('complete', function() {
+                stopped = true;
+                latestStatus = 'completed';
+                evtSource.close();
+                fetch('/api/v1/translate/' + jobId).then(function(r) { return r.json(); }).then(function(data) {
+                    if (data.text_preview) showPreview(data.text_preview);
+                    appendLog('Done!');
+                    showResult(data);
+                });
+            });
+            evtSource.addEventListener('failed', function(e) {
+                stopped = true;
+                latestStatus = 'failed';
+                evtSource.close();
+                var state = JSON.parse(e.data);
+                appendLog('ERROR: ' + (state.error || 'Translation failed'));
+                progressSection.innerHTML += '<p class="error">Translation could not produce a valid artifact after automatic retries. Check history for details.</p>';
+            });
+            evtSource.addEventListener('error', function() {
+                evtSource.close();
+                if (!stopped && window.TranslationProgress.shouldReconnect(latestStatus) && attempts < 5) {
+                    attempts += 1;
+                    appendLog('Progress connection interrupted; reconnecting (' + attempts + '/5)...');
+                    window.setTimeout(connect, Math.min(1000 * Math.pow(2, attempts - 1), 10000));
+                    return;
+                }
+                if (!stopped) {
+                    stopped = true;
+                    progressSection.innerHTML += '<p class="error">Progress connection was lost. The translation may still be running; check History to reconnect.</p>';
+                }
+            });
+        }
+
+        connect();
     }
 
     function showResult(data) {
@@ -290,15 +318,11 @@ if (textarea) {
             '<table class="stats-table"><tr><td>Terms Matched</td><td>' + data.total_terms_matched + '</td></tr>' +
             '<tr><td>LLM Tokens</td><td>' + (data.llm_tokens_used || 0).toLocaleString() + '</td></tr></table>' +
             '<div class="download-links">' +
-            (data.downloads.original ? '<a href="' + data.downloads.original + '" class="btn btn-primary">Download Original Layout</a> ' : '') +
+            (data.downloads.original ? '<a href="' + data.downloads.original + '" class="btn btn-primary">Download Translated Layout</a> ' : '') +
             (data.downloads.bilingual ? '<a href="' + data.downloads.bilingual + '" class="btn">Download Bilingual</a>' : '') +
             '</div>';
     }
 
-    function statusLabel(s) {
-        var map = {pending:'Waiting', parsing:'Parsing', translating:'Translating', assembling:'Assembling', completed:'Done'};
-        return map[s] || s;
-    }
 })();
 
 // ── Settings Page ──
@@ -306,10 +330,19 @@ document.addEventListener('DOMContentLoaded', function() {
     if (!document.getElementById('provider')) return;
 
     var modelLists = {
-        deepseek: ['deepseek-chat', 'deepseek-v4-flash', 'deepseek-reasoner'],
+        deepseek: ['deepseek-v4-flash', 'deepseek-v4-pro'],
         openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'o4-mini', 'o3'],
         anthropic: ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+        glm: ['glm-5.2', 'glm-5.1-air', 'glm-4.5', 'glm-4.5-air', 'glm-4-flash'],
         ollama: ['qwen2.5:7b', 'llama3.2', 'mistral', 'gemma3'],
+    };
+
+    var providerDefaults = {
+        deepseek: {base_url: 'https://api.deepseek.com', model: 'deepseek-v4-flash'},
+        openai: {base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini'},
+        anthropic: {base_url: 'https://api.anthropic.com', model: 'claude-sonnet-4-6'},
+        glm: {base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.2'},
+        ollama: {base_url: 'http://localhost:11434', model: 'qwen2.5:7b'},
     };
 
     function populateModels(provider) {
@@ -327,8 +360,9 @@ document.addEventListener('DOMContentLoaded', function() {
         .then(r => r.json())
         .then(cfg => {
             document.getElementById('provider').value = cfg.provider;
-            document.getElementById('base_url').value = cfg.base_url;
-            document.getElementById('model').value = cfg.model;
+            var defaults = providerDefaults[cfg.provider] || {};
+            document.getElementById('base_url').value = cfg.base_url || defaults.base_url || '';
+            document.getElementById('model').value = cfg.model || defaults.model || '';
             var ks = document.getElementById('key_status');
             ks.textContent = cfg.api_key_set ? '(已设置)' : '(未设置)';
             ks.className = 'status-badge ' + (cfg.api_key_set ? 'ok' : 'warn');
@@ -336,7 +370,11 @@ document.addEventListener('DOMContentLoaded', function() {
         });
 
     document.getElementById('provider').addEventListener('change', function() {
-        populateModels(this.value);
+        var provider = this.value;
+        populateModels(provider);
+        var defaults = providerDefaults[provider] || {};
+        document.getElementById('base_url').value = defaults.base_url || '';
+        document.getElementById('model').value = defaults.model || '';
     });
 
     document.getElementById('save-btn').addEventListener('click', async () => {
@@ -344,6 +382,7 @@ document.addEventListener('DOMContentLoaded', function() {
             provider: document.getElementById('provider').value,
             base_url: document.getElementById('base_url').value,
             model: document.getElementById('model').value,
+            api_key: document.getElementById('api_key').value,
             temperature: parseFloat(document.getElementById('temperature').value),
             max_tokens: parseInt(document.getElementById('max_tokens').value),
         };
@@ -354,6 +393,12 @@ document.addEventListener('DOMContentLoaded', function() {
         result.style.display = 'block';
         result.textContent = r.ok ? '设置已保存' : '保存失败';
         result.className = 'test-result ' + (r.ok ? 'success' : 'error');
+        if (r.ok && body.api_key) {
+            document.getElementById('api_key').value = '';
+            var ks = document.getElementById('key_status');
+            ks.textContent = '(已设置)';
+            ks.className = 'status-badge ok';
+        }
     });
 
     document.getElementById('test-btn').addEventListener('click', async () => {

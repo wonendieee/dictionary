@@ -43,14 +43,14 @@
             <table class="data-table" id="results-table">
                 <thead>
                     <tr>
-                        <th style="width:3%">#</th>
-                        <th style="width:28%">English Term</th>
-                        <th style="width:22%">Translation</th>
-                        <th style="width:8%">Freq</th>
-                        <th style="width:7%">Docs</th>
-                        <th style="width:7%">Score</th>
-                        <th style="width:8%">Type</th>
-                        <th style="width:17%">Context</th>
+                        <th style="width:4%">#</th>
+                        <th style="width:24%">English Term</th>
+                        <th style="width:20%">Translation</th>
+                        <th style="width:6%">Freq</th>
+                        <th style="width:5%">Docs</th>
+                        <th style="width:6%">Score</th>
+                        <th style="width:7%">Type</th>
+                        <th style="width:28%">Context</th>
                     </tr>
                 </thead>
                 <tbody id="results-tbody"></tbody>
@@ -193,9 +193,9 @@
                     '<td class="term-zh">' + escHtml(t.translation || '') + '</td>' +
                     '<td style="text-align:center;font-weight:600">' + t.frequency + '</td>' +
                     '<td style="text-align:center;color:var(--text-secondary)">' + t.doc_count + '</td>' +
-                    '<td style="text-align:center;color:var(--text-secondary)">' + (t.score || '-') + '</td>' +
+                    '<td style="text-align:center;color:var(--text-secondary)">' + (t.score != null ? Number(t.score).toFixed(1) : '-') + '</td>' +
                     '<td style="text-align:center">' + typeBadge + '</td>' +
-                    '<td style="font-size:0.78em;color:var(--text-secondary);max-width:180px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" title="' + escHtml((t.sample_contexts || []).join(' | ')) + '">' + ctx + '</td>';
+                    '<td style="font-size:0.78em;color:var(--text-secondary)" title="' + escHtml((t.sample_contexts || []).join(' | ')) + '">' + ctx + '</td>';
                 tbody.appendChild(tr);
             });
             document.getElementById('results-stats').textContent = data.terms.length + ' unique terms extracted';
@@ -320,7 +320,9 @@
     margin-bottom: 12px; }
 .results-header h3 { margin: 0; }
 .results-actions { display: flex; gap: 8px; }
-.results-table-wrap { max-height: 60vh; overflow-y: auto; }
+.results-table-wrap { max-height: 60vh; overflow-y: auto; overflow-x: hidden; }
+#results-table { table-layout: fixed; }
+#results-table th, #results-table td { overflow: hidden; text-overflow: ellipsis; }
 .results-stats { margin-top: 12px; font-size: 0.85em; color: var(--text-secondary); }
 
 .history-section { margin-top: 24px; }

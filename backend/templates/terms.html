@@ -43,11 +43,14 @@
             <table class="data-table" id="results-table">
                 <thead>
                     <tr>
-                        <th style="width:5%">#</th>
-                        <th style="width:38%">English Term</th>
-                        <th style="width:30%">Chinese Translation</th>
-                        <th style="width:12%">Frequency</th>
-                        <th style="width:12%">Docs</th>
+                        <th style="width:3%">#</th>
+                        <th style="width:28%">English Term</th>
+                        <th style="width:22%">Translation</th>
+                        <th style="width:8%">Freq</th>
+                        <th style="width:7%">Docs</th>
+                        <th style="width:7%">Score</th>
+                        <th style="width:8%">Type</th>
+                        <th style="width:17%">Context</th>
                     </tr>
                 </thead>
                 <tbody id="results-tbody"></tbody>
@@ -183,11 +186,16 @@
             tbody.innerHTML = '';
             data.terms.forEach(function(t, i) {
                 var tr = document.createElement('tr');
+                var typeBadge = t.is_acronym ? '<span class="badge badge-acronym">ACRO</span>' : (t.word_count >= 2 ? '<span class="badge badge-compound">2-gram</span>' : '<span class="badge badge-word">word</span>');
+                var ctx = (t.sample_contexts && t.sample_contexts.length > 0) ? escHtml(t.sample_contexts[0].substring(0, 80) + '...') : '';
                 tr.innerHTML = '<td style="color:var(--text-secondary)">' + (i+1) + '</td>' +
                     '<td class="term-en">' + escHtml(t.term) + '</td>' +
                     '<td class="term-zh">' + escHtml(t.translation || '') + '</td>' +
                     '<td style="text-align:center;font-weight:600">' + t.frequency + '</td>' +
-                    '<td style="text-align:center;color:var(--text-secondary)">' + t.doc_count + '</td>';
+                    '<td style="text-align:center;color:var(--text-secondary)">' + t.doc_count + '</td>' +
+                    '<td style="text-align:center;color:var(--text-secondary)">' + (t.score || '-') + '</td>' +
+                    '<td style="text-align:center">' + typeBadge + '</td>' +
+                    '<td style="font-size:0.78em;color:var(--text-secondary);max-width:180px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" title="' + escHtml((t.sample_contexts || []).join(' | ')) + '">' + ctx + '</td>';
                 tbody.appendChild(tr);
             });
             document.getElementById('results-stats').textContent = data.terms.length + ' unique terms extracted';
@@ -299,5 +307,9 @@
 .empty-text { color: var(--text-secondary); font-size: 0.9em; }
 
 .error { color: #c62828; font-weight: 500; }
+
+.badge-acronym { background: #e8eaf6; color: #283593; }
+.badge-compound { background: #e8f5e9; color: #2e7d32; }
+.badge-word { background: #fff3e0; color: #e65100; }
 </style>
 {% endblock %}

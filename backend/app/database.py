@@ -343,6 +343,21 @@ def run_migrations(conn: sqlite3.Connection):
     except sqlite3.OperationalError:
         pass
 
+    # extraction_terms columns added for post-LLM filtering pipeline
+    extraction_term_columns = {
+        "score": "REAL DEFAULT 0.0",
+        "is_acronym": "INTEGER DEFAULT 0",
+        "word_count": "INTEGER DEFAULT 1",
+        "sample_contexts": "TEXT DEFAULT ''",
+    }
+    for col, definition in extraction_term_columns.items():
+        try:
+            conn.execute(
+                f"ALTER TABLE extraction_terms ADD COLUMN {col} {definition}"
+            )
+        except sqlite3.OperationalError:
+            pass
+
     translation_job_columns = {
         "progress_log": "TEXT DEFAULT ''",
         "translation_font": "TEXT",
@@ -797,22 +812,36 @@ def save_extraction_terms(conn: sqlite3.Connection, job_id: int, terms: list[dic
     for t in terms:
         conn.execute(
             """INSERT OR REPLACE INTO extraction_terms
-               (job_id, term, translation, frequency, doc_count)
-               VALUES (?, ?, ?, ?, ?)""",
+               (job_id, term, translation, frequency, doc_count,
+                score, is_acronym, word_count, sample_contexts)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (job_id, t["term"], t.get("translation", ""),
-             t.get("frequency", 0), t.get("doc_count", 0)),
+             t.get("frequency", 0), t.get("doc_count", 0),
+             t.get("score", 0.0), int(t.get("is_acronym", False)),
+             t.get("word_count", 1),
+             " | ".join(t.get("sample_contexts", []))),
         )
     conn.commit()
 
 
 def get_extraction_terms(conn: sqlite3.Connection, job_id: int) -> list[dict]:
     rows = conn.execute(
-        """SELECT term, translation, frequency, doc_count
+        """SELECT term, translation, frequency, doc_count,
+                  score, is_acronym, word_count, sample_contexts
            FROM extraction_terms WHERE job_id = ?
-           ORDER BY frequency DESC""",
+           ORDER BY score DESC""",
         (job_id,),
     ).fetchall()
-    return [dict(r) for r in rows]
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["is_acronym"] = bool(d.get("is_acronym", 0))
+        d["sample_contexts"] = (
+            d.get("sample_contexts", "").split(" | ")
+            if d.get("sample_contexts") else []
+        )
+        result.append(d)
+    return result
 
 
 def get_extraction_jobs_list(conn: sqlite3.Connection) -> list[dict]:

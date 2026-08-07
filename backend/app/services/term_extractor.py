@@ -1,22 +1,98 @@
 """LLM-based professional term extraction from document batches.
-Uses LLM to identify domain terms while filtering:
-- Person names (English/Chinese/pinyin)
-- Dates, times, timestamps
-- File names, paths, URLs
-- Generic place names
-- Common everyday words
-- Bureaucratic filler
+Two-layer defense:
+  1. LLM identifies candidate domain terms from text
+  2. Programmatic post-filter enforces hard constraints (stopwords, length,
+     frequency, word count, acronym validation) recovered from the original
+     standalone spaCy pipeline (scripts/extract_terms.py).
+
+Filters applied in post-processing:
+  - Person names, dates, file names, URLs, pure numbers
+  - Generic place names, common everyday words
+  - Bureaucratic filler, committee/meeting procedure terms
+  - Document structure words
 """
+from __future__ import annotations
+
 import json
+import math
+import re
 import asyncio
 import logging
 from collections import Counter
 from typing import Optional
+
 import httpx
 
 from app.services.llm_client import LLMConfig, _parse_json_response
 
 logger = logging.getLogger(__name__)
+
+# ═══════════════════════════════════════════════════════════════════
+# Configuration (recovered from scripts/extract_terms.py)
+# ═══════════════════════════════════════════════════════════════════
+MIN_DOC_FREQ = 1                # term must appear in at least N documents within batch
+MIN_GLOBAL_FREQ = 2             # term must appear at least N times total in batch
+MAX_WORDS = 2                   # max words per term (1-2 word professional terms)
+ACRONYM_PATTERN = re.compile(r'\b[A-Z]{2,8}\b')
+
+# ── Stopwords: general English + maritime procedural ──
+STOPWORDS: set[str] = {
+    # General English stopwords
+    "the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for",
+    "of", "with", "from", "by", "as", "is", "was", "are", "were", "be",
+    "been", "being", "have", "has", "had", "do", "does", "did", "will",
+    "would", "could", "should", "may", "might", "shall", "can", "need",
+    "dare", "ought", "used", "it", "its", "he", "she", "they", "them",
+    "their", "his", "her", "my", "your", "our", "we", "you", "i", "me",
+    "us", "who", "whom", "which", "what", "when", "where", "why", "how",
+    "all", "each", "every", "both", "few", "more", "most", "other",
+    "some", "such", "no", "not", "nor", "only", "own", "same", "so",
+    "than", "too", "very", "just", "about", "above", "after", "again",
+    "against", "between", "during", "before", "behind", "below",
+    "beneath", "beside", "into", "through", "throughout", "toward",
+    "towards", "under", "until", "up", "down", "out", "off", "over",
+    "while", "if", "then", "else", "also", "any", "even", "still",
+    "yet", "now", "here", "there", "this", "that", "these", "those",
+    "one", "two", "three", "four", "five", "first", "second", "third",
+    "new", "old", "high", "low", "many", "much", "well",
+    # IMO procedural / bureaucratic stopwords
+    "committee", "session", "document", "documents", "agenda", "item",
+    "items", "secretariat", "mr", "ms", "mrs", "dr", "prof",
+    "annex", "appendix", "paragraph", "paragraphs", "subparagraph",
+    "regulation", "regulations", "chapter", "section", "sections",
+    "part", "parts", "page", "pages", "figure", "figures", "table",
+    "tables", "note", "notes", "proposal", "proposals", "submission",
+    "submissions", "submitted", "consideration", "considered",
+    "adoption", "adopted", "decision", "decisions", "meeting",
+    "meetings", "report", "reports", "work", "working", "group",
+    "groups", "correspondence", "drafting",
+    "information", "member", "members", "government", "governments",
+    "state", "states", "organization", "organizations", "delegation",
+    "delegations", "admin", "istration", "administrations",
+    "outcome", "outcomes", "update", "updates", "review", "reviews",
+    "reviewed", "development", "developments", "progress", "status",
+    "action", "actions", "request", "requests", "requested",
+    "approval", "approved", "agreed", "agreement", "support",
+    "supports", "supported", "provide", "provides", "provided",
+    "include", "includes", "included", "including", "regard",
+    "regarding", "accordance", "purpose", "purposes", "following",
+    "follows", "order", "basis", "addition", "additional", "further",
+    "furthermore", "recommend", "recommends", "recommended", "noted",
+    "noting", "background", "introduction", "conclusion", "summary",
+    "reference", "references", "annexes",
+    "amendment", "amendments", "resolution", "resolutions", "circular", "circulars",
+    "pursuant", "hereby", "thereby", "herein", "therein", "thereof",
+    "hereof", "hereinafter", "aforesaid", "said", "appropriate",
+    "relevant", "necessary", "important", "significant", "particular",
+    "specific", "general", "various", "certain", "possible", "available",
+    "present", "previous", "next", "final", "draft", "interim",
+    "provisional", "revised", "original", "total", "number", "years",
+    "year", "time", "date", "period", "level", "levels",
+    "priority", "priorities", "mandate", "mandates",
+    "secretary", "international", "national",
+    "regional", "global", "technical", "cooperation", "programme",
+    "programmes", "ensure", "ensuring", "convention", "conventions",
+}
 
 TERM_EXTRACTION_SYSTEM_PROMPT = """You are a professional terminology extraction expert.
 Extract professional/technical terms from the following text.
@@ -46,6 +122,56 @@ Translation rules:
 - Output ONLY valid JSON: {"terms": [{"term": "example", "translation": "示例"}]}
 - If no professional terms found, return {"terms": []}"""
 
+
+# ═══════════════════════════════════════════════════════════════════
+# Programmatic validation (recovered from scripts/extract_terms.py)
+# ═══════════════════════════════════════════════════════════════════
+
+def is_acronym(term: str) -> bool:
+    """Check if term is a technical acronym (2-8 uppercase letters)."""
+    return bool(ACRONYM_PATTERN.fullmatch(term.strip()))
+
+
+def is_valid_term(term: str) -> bool:
+    """Hard-constraint validation for a candidate term."""
+    term = term.strip().lower()
+    if len(term) < 2:
+        return False
+    if len(term) > 80:
+        return False
+    # Exclude pure numbers/dates/punctuation
+    if re.match(r'^[\d\s\-/,.:;]+$', term):
+        return False
+    # Exclude generic stopwords
+    if term in STOPWORDS:
+        return False
+    # Must contain at least one letter
+    if not re.search(r'[a-zA-Z]', term):
+        return False
+    return True
+
+
+def _extract_context(text: str, term: str, max_samples: int = 3) -> list[str]:
+    """Find up to `max_samples` sample contexts for a term in text."""
+    samples: list[str] = []
+    text_lower = text.lower()
+    term_lower = term.lower()
+    pos = 0
+    while len(samples) < max_samples:
+        idx = text_lower.find(term_lower, pos)
+        if idx < 0:
+            break
+        start = max(0, idx - 60)
+        end = min(len(text), idx + len(term) + 60)
+        ctx = text[start:end].replace("\n", " ").strip()
+        samples.append(f"...{ctx}...")
+        pos = idx + 1
+    return samples
+
+
+# ═══════════════════════════════════════════════════════════════════
+# LLM extraction calls
+# ═══════════════════════════════════════════════════════════════════
 
 async def extract_terms_from_blocks(
     client: httpx.AsyncClient,
@@ -145,37 +271,111 @@ async def _call_anthropic_extract(
     return parsed.get("terms", [])
 
 
+# ═══════════════════════════════════════════════════════════════════
+# Post-LLM filtering & aggregation
+# ═══════════════════════════════════════════════════════════════════
+
+def compute_tfidf_scores(
+    term_stats: dict[str, dict], total_docs: int
+) -> dict[str, float]:
+    """Simplified TF-IDF with acronym and multi-word boosts."""
+    scores: dict[str, float] = {}
+    for term, stats in term_stats.items():
+        tf = stats["total_freq"]
+        df = stats["doc_count"]
+        idf = math.log((total_docs + 1) / (df + 1)) + 1
+        # Boost acronyms (important domain terms)
+        boost = 1.3 if is_acronym(term) else 1.0
+        # Boost multi-word terms (more specific)
+        word_count = len(term.split())
+        if word_count >= 3:
+            boost *= 1.2
+        scores[term] = tf * idf * boost
+    return scores
+
+
 def aggregate_term_frequencies(
-    all_terms: list[dict], doc_index: list[int]
+    all_terms: list[list[dict]],
+    doc_index: list[int],
+    doc_texts: Optional[list[str]] = None,
 ) -> list[dict]:
-    """Deduplicate terms, compute frequency and doc_count across batch."""
+    """Deduplicate, validate, filter, score, and rank terms across batch.
+
+    Post-LLM filtering pipeline:
+      1. is_valid_term() — hard constraints (length, stopwords, pure numbers)
+      2. MAX_WORDS — exclude overly long phrases
+      3. MIN_DOC_FREQ / MIN_GLOBAL_FREQ — frequency thresholds
+      4. TF-IDF scoring with acronym/multi-word boosts
+    """
     term_freq: Counter = Counter()
     term_translation: dict[str, str] = {}
     term_docs: dict[str, set] = {}
 
+    total_docs = len(all_terms)
+
     for i, terms in enumerate(all_terms):
         doc_id = doc_index[i] if i < len(doc_index) else 0
-        seen_in_doc = set()
         for t in terms:
             term_key = t["term"].strip().lower()
-            if not term_key or len(term_key) < 2:
+            # ── Hard-constraint validation ──
+            if not is_valid_term(term_key):
+                continue
+            # ── Word-count limit ──
+            if len(term_key.split()) > MAX_WORDS:
                 continue
             term_freq[term_key] += 1
             if term_key not in term_docs:
                 term_docs[term_key] = set()
             term_docs[term_key].add(doc_id)
-            # Keep the first non-empty translation
+            # Keep first non-empty translation
             if term_key not in term_translation or not term_translation[term_key]:
                 translation = t.get("translation", "").strip()
                 if translation:
                     term_translation[term_key] = translation
 
-    result = []
-    for term, freq in term_freq.most_common():
-        result.append({
+    # ── Frequency threshold filtering ──
+    filtered: dict[str, dict] = {}
+    for term in term_freq:
+        doc_freq = len(term_docs.get(term, set()))
+        global_freq = term_freq[term]
+        if doc_freq >= MIN_DOC_FREQ and global_freq >= MIN_GLOBAL_FREQ:
+            filtered[term] = {
+                "total_freq": global_freq,
+                "doc_count": doc_freq,
+                "is_acronym": is_acronym(term),
+                "word_count": len(term.split()),
+            }
+
+    # ── Score and rank ──
+    scores = compute_tfidf_scores(filtered, total_docs)
+    ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+
+    # ── Build result with context samples ──
+    result: list[dict] = []
+    for term, score in ranked:
+        entry: dict = {
             "term": term,
             "translation": term_translation.get(term, ""),
-            "frequency": freq,
-            "doc_count": len(term_docs.get(term, set())),
-        })
+            "frequency": filtered[term]["total_freq"],
+            "doc_count": filtered[term]["doc_count"],
+            "score": round(score, 2),
+            "is_acronym": filtered[term]["is_acronym"],
+            "word_count": filtered[term]["word_count"],
+        }
+        # Extract sample contexts if doc_texts provided
+        if doc_texts:
+            contexts: list[str] = []
+            for text in doc_texts:
+                ctx = _extract_context(text, term, max_samples=1)
+                contexts.extend(ctx)
+            entry["sample_contexts"] = contexts[:3]
+        result.append(entry)
+
+    logger.info(
+        "aggregate: %d raw unique → %d after validation → %d after freq filter → %d ranked",
+        len(term_freq) + sum(1 for t in term_freq if not is_valid_term(t)),
+        len(term_freq),
+        len(filtered),
+        len(result),
+    )
     return result

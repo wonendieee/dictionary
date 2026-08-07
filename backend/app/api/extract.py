@@ -184,35 +184,42 @@ async def _run_extraction(job_id: int, blocks: list[dict]):
 
         concurrency = 3
         semaphore = asyncio.Semaphore(concurrency)
-        all_terms = []
-        doc_index = []
+        all_terms: list[list[dict]] = []
+        doc_index: list[int] = []
+        doc_texts: list[str] = []
 
         async with httpx.AsyncClient() as client:
             tasks = []
             for doc_id, doc_blocks in docs.items():
+                doc_text = "\n\n".join(b.get("text", "") for b in doc_blocks)
+                doc_texts.append(doc_text)
                 tasks.append((doc_id, extract_terms_from_blocks(
                     client, config, doc_blocks, semaphore
                 )))
                 doc_index.append(doc_id)
 
             total = len(tasks)
+            raw_llm_term_count = 0
             for i, (doc_id, task) in enumerate(tasks):
                 try:
                     terms = await task
                     all_terms.append(terms)
+                    raw_llm_term_count += len(terms)
                 except Exception as e:
                     logger.warning(f"Doc {doc_id} extraction failed: {e}")
                     all_terms.append([])
 
-                progress = 0.05 + 0.75 * (i + 1) / total
+                progress = 0.05 + 0.70 * (i + 1) / total
                 update_extraction_job(conn, job_id, "extracting", progress=progress)
-                _append_log(conn, job_id, f"Extracted doc {i+1}/{total}: {len(terms)} terms")
+                _append_log(conn, job_id, f"Extracted doc {i+1}/{total}: {len(terms)} raw LLM terms")
 
-        update_extraction_job(conn, job_id, "aggregating", progress=0.85)
-        _append_log(conn, job_id, "Aggregating term frequencies across batch...")
+        _append_log(conn, job_id, f"LLM returned {raw_llm_term_count} raw candidate terms total")
 
-        aggregated = aggregate_term_frequencies(all_terms, doc_index)
-        _append_log(conn, job_id, f"Found {len(aggregated)} unique professional terms")
+        update_extraction_job(conn, job_id, "aggregating", progress=0.80)
+        _append_log(conn, job_id, "Post-filtering: stopwords, length, word-count, frequency...")
+
+        aggregated = aggregate_term_frequencies(all_terms, doc_index, doc_texts)
+        _append_log(conn, job_id, f"After filtering: {len(aggregated)} professional terms (validated & ranked)")
 
         save_extraction_terms(conn, job_id, aggregated)
         update_extraction_job(conn, job_id, "completed", progress=1.0,
@@ -304,10 +311,14 @@ async def export_csv(job_id: int):
         output = io.StringIO()
         output.write('﻿')
         writer = csv_mod.writer(output, delimiter=',', lineterminator='\n', quoting=csv_mod.QUOTE_ALL)
-        writer.writerow(["rank", "term", "translation", "frequency", "doc_count"])
+        writer.writerow(["rank", "term", "translation", "frequency", "doc_count",
+                         "score", "is_acronym", "word_count", "sample_contexts"])
         for i, t in enumerate(terms, 1):
             writer.writerow([i, t["term"], t.get("translation", ""),
-                           t["frequency"], t["doc_count"]])
+                           t["frequency"], t["doc_count"],
+                           t.get("score", ""), t.get("is_acronym", ""),
+                           t.get("word_count", ""),
+                           " | ".join(t.get("sample_contexts", []))])
 
         content = output.getvalue().encode('utf-8')
         from fastapi.responses import Response

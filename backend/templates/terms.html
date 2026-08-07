@@ -317,8 +317,9 @@
     margin-bottom: 12px; }
 .results-header h3 { margin: 0; }
 .results-actions { display: flex; gap: 8px; }
-.results-table-wrap { max-height: 60vh; overflow-y: auto; overflow-x: auto; }
-#results-table { table-layout: fixed; width: 133%; min-width: 900px; }
+.content { max-width: none; }
+.results-table-wrap { max-height: 60vh; overflow-y: auto; overflow-x: hidden; }
+#results-table { table-layout: fixed; width: 100%; }
 #results-table th, #results-table td { overflow: hidden; text-overflow: ellipsis; }
 .results-stats { margin-top: 12px; font-size: 0.85em; color: var(--text-secondary); }
 

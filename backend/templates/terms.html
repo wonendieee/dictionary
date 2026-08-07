@@ -43,13 +43,13 @@
             <table class="data-table" id="results-table">
                 <thead>
                     <tr>
-                        <th style="width:4%">#</th>
-                        <th style="width:18%">English Term</th>
-                        <th style="width:14%">Translation</th>
-                        <th style="width:18%">Freq</th>
-                        <th style="width:18%">Docs</th>
-                        <th style="width:18%">Score</th>
-                        <th style="width:10%">Type</th>
+                        <th>#</th>
+                        <th>English Term</th>
+                        <th>Translation</th>
+                        <th>Freq</th>
+                        <th>Docs</th>
+                        <th>Score</th>
+                        <th>Type</th>
                     </tr>
                 </thead>
                 <tbody id="results-tbody"></tbody>
@@ -317,10 +317,9 @@
     margin-bottom: 12px; }
 .results-header h3 { margin: 0; }
 .results-actions { display: flex; gap: 8px; }
-.results-table-wrap { max-height: 60vh; overflow-y: auto; overflow-x: hidden; }
-#results-table { table-layout: fixed; width: 100%; }
+.results-table-wrap { max-height: 60vh; overflow-y: auto; overflow-x: auto; }
+#results-table { table-layout: fixed; width: 133%; min-width: 900px; }
 #results-table th, #results-table td { overflow: hidden; text-overflow: ellipsis; }
-#results-table td.term-en, #results-table td.term-zh { overflow: hidden; text-overflow: ellipsis; }
 .results-stats { margin-top: 12px; font-size: 0.85em; color: var(--text-secondary); }
 
 .history-section { margin-top: 24px; }

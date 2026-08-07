@@ -131,6 +131,9 @@ def is_valid_term(term: str) -> bool:
     # Must contain at least one letter
     if not re.search(r'[a-zA-Z]', term):
         return False
+    # Exclude document reference numbers (e.g., MSC-MEPC.1/Circ.5/Rev.5, MSC.1/Circ.5)
+    if re.search(r'/[a-z]+\.?\d', term, re.IGNORECASE):
+        return False
     return True
 
 

@@ -807,7 +807,23 @@ def update_extraction_job(conn: sqlite3.Connection, job_id: int, status: str,
     conn.commit()
 
 
+def _ensure_extraction_term_columns(conn: sqlite3.Connection):
+    """Add new columns to extraction_terms if missing (survives no-restart)."""
+    columns = {
+        "score": "REAL DEFAULT 0.0",
+        "is_acronym": "INTEGER DEFAULT 0",
+        "word_count": "INTEGER DEFAULT 1",
+        "sample_contexts": "TEXT DEFAULT ''",
+    }
+    for col, definition in columns.items():
+        try:
+            conn.execute(f"ALTER TABLE extraction_terms ADD COLUMN {col} {definition}")
+        except sqlite3.OperationalError:
+            pass
+
+
 def save_extraction_terms(conn: sqlite3.Connection, job_id: int, terms: list[dict]):
+    _ensure_extraction_term_columns(conn)
     conn.execute("DELETE FROM extraction_terms WHERE job_id=?", (job_id,))
     for t in terms:
         conn.execute(
@@ -825,6 +841,7 @@ def save_extraction_terms(conn: sqlite3.Connection, job_id: int, terms: list[dic
 
 
 def get_extraction_terms(conn: sqlite3.Connection, job_id: int) -> list[dict]:
+    _ensure_extraction_term_columns(conn)
     rows = conn.execute(
         """SELECT term, translation, frequency, doc_count,
                   score, is_acronym, word_count, sample_contexts
